@@ -11,6 +11,7 @@ const fs = require('fs').promises;
 const path = require('path');
 const archiver = require('archiver');
 const { createWriteStream, existsSync, mkdirSync } = require('fs');
+const DatabaseMigrations = require('./migrations');
 
 
 // --- Environment Variable Check ---
@@ -54,6 +55,8 @@ async function loadDb() {
     db = JSON.parse(data);
     console.log(`Database loaded successfully from ${dbPath}. Found ${db.starredRepos.length} repos and ${db.lists.length} lists.`);
 
+    // Apply pending schema migrations before anything else touches the data
+    await runDatabaseMigrations();
 
     // Initialize backup structures for all repositories
     const backupStructuresAdded = initializeBackupStructures();
@@ -96,6 +99,41 @@ async function saveDb() {
     await fs.writeFile(dbPath, JSON.stringify(db, null, 2), 'utf8');
   } catch (error) {
     console.error('Failed to save database:', error);
+  }
+}
+
+// Run pending schema migrations (see migrations.js and MIGRATION_GUIDE.md).
+// A pre-migration backup is always written first, the migration runs against a
+// deep clone so a mid-run failure leaves memory identical to disk, and a failed
+// migration never takes the server down - it logs loudly and boots anyway.
+async function runDatabaseMigrations() {
+  try {
+    const migrations = new DatabaseMigrations(db, dbPath);
+
+    if (!migrations.needsMigration()) {
+      console.log(`✅ Database schema up to date (v${migrations.getCurrentVersion()})`);
+      return;
+    }
+
+    const fromVersion = migrations.getCurrentVersion();
+    console.log(`🔄 Database migration required: v${fromVersion} → v${migrations.getTargetVersion()}`);
+
+    const backupPath = await migrations.backupDatabase();
+    if (!backupPath) {
+      throw new Error('pre-migration backup could not be created - aborting migration');
+    }
+
+    const snapshot = JSON.parse(JSON.stringify(db));
+    const migrator = new DatabaseMigrations(snapshot, dbPath);
+    await migrator.runMigrations();
+
+    db = snapshot;
+    console.log(`✅ Database migrated successfully: v${fromVersion} → v${db.dbVersion}`);
+  } catch (error) {
+    console.error('❌ DATABASE MIGRATION FAILED - continuing with the current schema');
+    console.error('   ', error.message);
+    console.error('     A pre-migration backup was written next to db.json.');
+    console.error('     See MIGRATION_GUIDE.md for the recovery procedure.');
   }
 }
 

@@ -22,11 +22,20 @@ class DatabaseMigrations {
   }
 
   /**
+   * Latest schema version this code knows how to migrate to.
+   * Keep in sync with the app version in package.json whenever a
+   * migration is added (see MIGRATION_GUIDE.md).
+   */
+  getTargetVersion() {
+    return '1.2.0';
+  }
+
+  /**
    * Check if database needs migration (handles missing version field)
    */
   needsMigration() {
     const currentVersion = this.getCurrentVersion();
-    const targetVersion = '1.2.0';
+    const targetVersion = this.getTargetVersion();
 
     // If database has no version field, it definitely needs migration
     if (!this.db.dbVersion) {
