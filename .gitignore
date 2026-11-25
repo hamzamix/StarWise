@@ -78,7 +78,7 @@ langu.ini
 backup/
 # Legacy per-run DB backups created by old migration runs (63 files, 66 MB)
 backend/db.json.backup.*
-backend/starwise_backup*.json
+starwise_backup*.json
 # One-off DB dumps at repo root
 db-backup-*.json
 db-check.json

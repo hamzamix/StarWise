@@ -3,6 +3,7 @@
 .gitignore
 Dockerfile
 docker-compose.yml
+docker-compose.*.yml
 
 # Local dependencies
 node_modules
@@ -15,13 +16,37 @@ build
 # Database files - exclude existing database to ensure fresh deployment
 backend/db.json
 backend/db.json.*
+starwise_backup*.json
 
-# Environment files (commented out to allow backend/.env for Docker deployment)
-# .env
-# backend/.env
+# Secrets - never bake keys into image layers. Compose loads them at
+# runtime from the host via env_file / environment instead, so excluding
+# them here does not break docker-compose up.
+.env
+.env.*
+backend/.env
+backend/.env.*
 
 # Documentation and local configs
 README.md
-vite.config.ts
 tsconfig.json
 tsconfig.node.json
+
+# NOTE: vite.config.ts is intentionally NOT excluded - the image build
+# needs it for __APP_VERSION__ (version display) and env defines.
+
+# --- Keep the build context small (was ~230 MB of backups/archives) ---
+backup
+archive
+frontend
+Screenshots
+starwise-extension
+*.rar
+*.zip
+*.tar.gz
+*.log
+db-backup-*.json
+db-check.json
+db-from-container.json
+seed-old-db.json
+metadata.json
+langu.ini

@@ -204,15 +204,18 @@ To add a new schema change in the future:
 
 2. **Add to migration sequence** in `runMigrations()`:
    ```javascript
-   if (current.major === 1 && current.minor === 1) {
-     this.migrateV1_1ToV1_2();
-     current.minor = 2;
+   // v1.3.0 → v1.4.0 (your change description)
+   if (current.major === 1 && current.minor === 3 && current.patch === 0) {
+     this.migrateV1_3_0ToV1_4_0();
+     current = { major: 1, minor: 4, patch: 0, toString: () => '1.4.0' };
    }
    ```
 
-3. **Update target version:**
+3. **Update target version** in `getTargetVersion()`:
    ```javascript
-   const targetVersion = '1.2.0';
+   getTargetVersion() {
+     return '1.4.0';
+   }
    ```
 
 Done! The migration will run automatically for all users updating to this version.
