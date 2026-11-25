@@ -1,0 +1,23 @@
+# Docker Compose for testing migration from old version to new version
+# This file is used for migration testing only
+
+services:
+  starwise:
+    # Use the old version from Docker Hub for migration testing
+    image: hamzamix/starwise:latest
+    container_name: starwise_app
+    ports:
+      - "4000:4000"
+    volumes:
+      # Mount the volume to where OLD version stores data
+      # Old version stores db.json in /app/backend/
+      - starwise_legacy_data:/app/backend
+      - ./backup:/app/backup
+    restart: unless-stopped
+    env_file:
+      - backend/.env
+    environment:
+      - PORT=4000
+
+volumes:
+  starwise_legacy_data:

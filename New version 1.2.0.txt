@@ -1,0 +1,26 @@
+* **What's New in v1.2.0:** 🚀 Alert of Breaking changes
+* 
+* this Release has | new features | a lot of improvements | also some bug fixes
+
+---
+
+* **Breaking changes:** the app now uses the :/data instead of :/app/backend as a volume inside container, also there is new environment variables check the new compose file.
+
+* **db Migration:** the app has db migration from old version to the new version, the app will migrates the db on first start after update, no data lose here everything should stay 
+
+* **improvements:** 01  - improved the GitHub sync.
+                                  02  - improved the recently active sync
+                                  03  - improved generate AI tags, new Auto-retry on AI rate limits or Pause-Resume
+                                  04  - improved Repo Card, better icons, new Readme Reader icon, new backup icon, the card now shows the latest               
+                                          repo release version, also the card now shows 8 Tags instead of 4
+  
+* **New Features:** 01   - Backups tab, now the app has backup feature that save last three versions of a active backup repo, auto 
+                                          download when there is a new version available, you can sort by Has Backups
+                                 02  - Insights tab, new Trends & Insights tab check screenshots 
+                                 03  - New AI Providers, Open AI, Anthropic, Open Router (Open AI, Anthropic, not tested)
+                                 04  - New setting, AI Provider chooser, import export db also a selective export
+                                 05  - New Read Readme modal, now you can check the readme from the app 
+                                 06  - New Share Stack, now you can share a list by click the three dots on a list, and you can Share your list as a 
+                                         Markdown list or publish it to a GitHub Gist.
+                                 06  - New extension, now the app has a chromium extension as StarWise Lists Importer (StarWise Enhanced GitHub
+                                          Lists Importer) check the extension readme for more

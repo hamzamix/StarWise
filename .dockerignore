@@ -1,0 +1,27 @@
+# Git and Docker files
+.git
+.gitignore
+Dockerfile
+docker-compose.yml
+
+# Local dependencies
+node_modules
+backend/node_modules
+
+# Build artifacts
+dist
+build
+
+# Database files - exclude existing database to ensure fresh deployment
+backend/db.json
+backend/db.json.*
+
+# Environment files (commented out to allow backend/.env for Docker deployment)
+# .env
+# backend/.env
+
+# Documentation and local configs
+README.md
+vite.config.ts
+tsconfig.json
+tsconfig.node.json

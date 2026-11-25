@@ -1,0 +1,159 @@
+# Database Migration System Guide
+
+## Overview
+
+StarWise now has an automatic database migration system that safely handles schema changes. When you update the app, the database automatically upgrades to the new schema on startup without losing any data.
+
+## How It Works
+
+1. **Automatic Detection**: On app startup, the system checks your `db.json` version
+2. **Backup Creation**: Before any migration, a timestamped backup is created as `db.json.backup.[timestamp].json`
+3. **Schema Upgrade**: Missing fields are added with sensible defaults
+4. **Version Update**: Database version is incremented, and the db is saved
+5. **Logging**: All migration steps are logged for troubleshooting
+
+## Versions
+
+### v1.1.0 (Current)
+- **Added**: `backup` field to all repos (status, lastBackup, backupCount, etc.)
+- **Added**: `dbVersion` field to track schema evolution
+- **Ensures**: All lists have proper structure
+
+### v0.x (Old Production Version)
+- No backup field
+- No version tracking
+- No guarantee of list structure
+
+## Migrations Included
+
+### Migration: v0.x → v1.0
+Adds the `backup` object to all repositories:
+```javascript
+{
+  status: 'none',        // 'none', 'in_progress', 'success', 'error'
+  lastBackup: null,      // ISO timestamp or null
+  backupCount: 0,        // Number of backup versions
+  latestBackupPath: null,  // Path to latest backup or null
+  versions: []           // Array of backup metadata objects
+}
+```
+
+### Migration: v1.0 → v1.1
+Ensures all lists have required fields:
+```javascript
+{
+  id: 'list-id',         // Unique identifier
+  name: 'List Name',     // Display name
+  repoCount: 0           // Number of repos in list
+}
+```
+
+## Safe Update Process for Production
+
+### Before Updating Production:
+
+1. **Export Current Data**
+   ```bash
+   docker cp starwise_app:/app/backend/db.json ./db.json.backup.prod
+   ```
+
+2. **Test Locally**
+   - Copy `db.json.backup.prod` to your local `backend/db.json`
+   - Start the app with the new version
+   - Verify all repos and lists load correctly
+   - Check that backup field exists on all repos
+
+3. **Deploy to Production**
+   ```bash
+   docker pull hamzamix/starwise:latest
+   docker-compose up -d
+   ```
+
+4. **Monitor**
+   ```bash
+   docker logs -f starwise_app
+   ```
+   Look for migration messages:
+   - `🔄 Running migration: ...` - Migration in progress
+   - `✅ Migration complete:` - Migration succeeded
+   - `💾 Database backed up to:` - Backup created
+
+## Files Modified/Created
+
+- **New**: `backend/migrations.js` - Migration system implementation
+- **Updated**: `backend/index.js` - Integration of migration runner
+- **Unchanged**: `backend/db.json` - Your data (will be auto-upgraded)
+
+## Troubleshooting
+
+### App won't start after update
+1. Check logs: `docker logs starwise_app`
+2. Look for migration errors
+3. Restore from backup if needed:
+   ```bash
+   docker cp db.json.backup.[timestamp].json starwise_app:/app/backend/db.json
+   ```
+
+### Repos missing after migration
+1. This shouldn't happen, but check:
+   - Backup file created successfully
+   - No migration errors in logs
+2. If needed, restore from backup:
+   ```bash
+   cp db.json.backup db.json
+   ```
+
+### Database corruption
+1. Stop the app: `docker-compose down`
+2. Restore from backup: `cp db.json.backup db.json`
+3. Restart: `docker-compose up -d`
+
+## Adding New Migrations
+
+When adding new schema changes:
+
+1. **In `backend/migrations.js`**, add a new migration method:
+   ```javascript
+   migrateV1_1ToV1_2() {
+     console.log('🔄 Running migration: v1.1 → v1.2 (Your change)');
+     // Your migration logic here
+     console.log('✅ Migration complete');
+     return true;
+   }
+   ```
+
+2. **Add to the migration sequence** in `runMigrations()`:
+   ```javascript
+   if (current.major === 1 && current.minor === 1) {
+     this.migrateV1_1ToV1_2();
+     current.minor = 2;
+   }
+   ```
+
+3. **Update target version**:
+   ```javascript
+   const targetVersion = '1.2.0';
+   ```
+
+## Version Format
+
+- Format: `MAJOR.MINOR.PATCH`
+- Example: `1.1.0`
+- Major: Breaking changes to structure
+- Minor: New fields added
+- Patch: Bug fixes in migrations
+
+## Backup Retention
+
+Backups are created with timestamp:
+- Format: `db.json.backup.2025-11-15T14-30-45-123Z.json`
+- Location: Same directory as `db.json`
+- Keep old backups for rollback capability
+
+## Support
+
+For issues:
+1. Check the logs
+2. Verify backups were created
+3. Restore from backup if needed
+4. Report the issue with logs attached

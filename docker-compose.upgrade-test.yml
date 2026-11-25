@@ -1,0 +1,29 @@
+# Docker Compose for testing upgrade from old version to new version
+# This mounts the legacy data volume to a different path so migration can find it
+
+services:
+  starwise:
+    # Use the NEW local build
+    build: .
+    container_name: starwise_app
+    ports:
+      - "4000:4000"
+    volumes:
+      # New data location
+      - starwise_db:/data
+      # Mount legacy data to a DIFFERENT path (not /app/backend which has code!)
+      # The migration script will check /app/backend/db.json
+      - starwise_legacy_data:/app/legacy-data
+      - ./backup:/app/backup
+    restart: unless-stopped
+    env_file:
+      - backend/.env
+    environment:
+      - PORT=4000
+
+volumes:
+  starwise_db: # This references the volume created by the migration test
+
+  starwise_legacy_data:
+    external: true
+    name: starwisedockerversion_starwise_legacy_data
