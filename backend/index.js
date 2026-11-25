@@ -894,7 +894,10 @@ passport.serializeUser(function (user, done) {
 
 // Report running app version for the frontend indicator
 app.get('/api/app-version', (req, res) => {
-  const version = process.env.APP_VERSION || null;
+  const version = process.env.APP_VERSION           // set by some deploy platforms
+    || process.env.VITE_APP_VERSION                 // Dockerfile build arg
+    || process.env.NPM_PACKAGE_VERSION              // npm lifecycle env
+    || require('./package.json').version;           // package.json (always present)
   res.json({ version });
 });
 passport.deserializeUser(function (obj, done) {
@@ -3627,27 +3630,26 @@ app.post('/api/lists/:id/sync-gist', (req, _res, next) => {
   }
 });
 
-// Serve static files from the React app
+// Serve static files from the React app.
+// ../public holds the built SPA in the Docker image; ../dist is where
+// `npm run build` writes it for local runs - serving both means
+// http://localhost:4000 works without Docker too.
 app.use(express.static(path.join(__dirname, '../public')));
+app.use(express.static(path.join(__dirname, '../dist')));
 
 // The "catchall" handler: for any request that doesn't
 // match one of the API routes above, send back the app's index.html file.
-// Prefer the built SPA at ../public/index.html (production),
-// and fall back to ../index.html (useful for local setups).
+// Preference order: public/index.html (Docker) -> dist/index.html (local
+// build) -> root index.html (dev HTML; only useful behind the Vite server).
 app.get('*', (req, res) => {
-  const builtIndex = path.join(__dirname, '../public/index.html');
-  const rootIndex = path.join(__dirname, '../index.html');
-  try {
-    const fsSync = require('fs');
-    if (fsSync.existsSync(builtIndex)) {
-      res.set('Cache-Control', 'no-store');
-      return res.sendFile(builtIndex);
-    }
-  } catch (e) {
-    // ignore and fallback
-  }
+  const candidates = [
+    path.join(__dirname, '../public/index.html'),
+    path.join(__dirname, '../dist/index.html'),
+    path.join(__dirname, '../index.html'),
+  ];
+  const found = candidates.find(p => existsSync(p)) || candidates[candidates.length - 1];
   res.set('Cache-Control', 'no-store');
-  return res.sendFile(rootIndex);
+  return res.sendFile(found);
 });
 
 const startServer = async () => {

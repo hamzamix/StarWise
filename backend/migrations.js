@@ -27,7 +27,7 @@ class DatabaseMigrations {
    * migration is added (see MIGRATION_GUIDE.md).
    */
   getTargetVersion() {
-    return '1.2.0';
+    return '1.3.0';
   }
 
   /**
@@ -240,11 +240,62 @@ class DatabaseMigrations {
   }
 
   /**
+   * Migration v1.2.0 → v1.3.0: unstar history normalization + settings defaults
+   * The manual/auto unstar split and the per-user UI settings are new in 1.3.0.
+   */
+  migrateV1_2_0ToV1_3_0() {
+    console.log('🔄 Running migration: v1.2.0 → v1.3.0 (Unstar history normalization + settings defaults)');
+
+    let updated = 0;
+
+    // 1. Guarantee the unstar history array exists
+    if (!Array.isArray(this.db.unstarHistory)) {
+      this.db.unstarHistory = [];
+      updated++;
+    }
+
+    // 2. Entries written before the manual/auto split existed are manual unstars
+    this.db.unstarHistory.forEach(entry => {
+      if (entry && !entry.unstar_type) {
+        entry.unstar_type = 'manual';
+        updated++;
+      }
+    });
+
+    // 3. Fill in settings the 1.3.0 UI expects - only missing keys, never
+    //    overwriting choices the user has already made
+    const settingsDefaults = {
+      aiProvider: 'gemini',
+      aiModel: null,
+      enableRateLimitRetry: true,
+      lastSyncedAt: null,
+      autoUnstarEnabled: false,
+      autoUnstarYears: 5,
+      accentColor: '#58a6ff',
+      tagColors: {}
+    };
+    if (!this.db.settings || typeof this.db.settings !== 'object') {
+      this.db.settings = { ...settingsDefaults };
+      updated++;
+    } else {
+      Object.keys(settingsDefaults).forEach(key => {
+        if (this.db.settings[key] === undefined) {
+          this.db.settings[key] = settingsDefaults[key];
+          updated++;
+        }
+      });
+    }
+
+    console.log(`✅ Migration v1.2.0 → v1.3.0 complete: ${updated} changes applied`);
+    return updated > 0;
+  }
+
+  /**
    * Run all pending migrations
    */
   async runMigrations() {
     const currentVersion = this.getCurrentVersion();
-    let targetVersion = '1.1.0';
+    const targetVersion = this.getTargetVersion();
 
     console.log(`📊 Database Version: ${currentVersion}`);
     console.log(`🎯 Target Version: ${targetVersion}`);
@@ -294,7 +345,12 @@ class DatabaseMigrations {
       if (current.major === 1 && current.minor === 1 && current.patch === 9) {
         this.migrateV1_1_9ToV1_2_0();
         current = { major: 1, minor: 2, patch: 0, toString: () => '1.2.0' };
-        targetVersion = '1.2.0';
+      }
+
+      // v1.2.0 → v1.3.0 (unstar history normalization + settings defaults)
+      if (current.major === 1 && current.minor === 2 && current.patch === 0) {
+        this.migrateV1_2_0ToV1_3_0();
+        current = { major: 1, minor: 3, patch: 0, toString: () => '1.3.0' };
       }
 
       // Update version in db

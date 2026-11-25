@@ -73,7 +73,7 @@ async function runAgainst(db, name) {
 
   // --- Test 2: intermediate versions upgrade correctly ---
   console.log('\nTest 2: stepwise version paths');
-  for (const start of ['1.0.0', '1.1.0', '1.1.9']) {
+  for (const start of ['1.0.0', '1.1.0', '1.1.9', '1.2.0']) {
     const { saved } = await runAgainst(makeDb(start), `from-${start.replace(/\./g, '_')}`);
     check(`v${start} → v${TARGET}`, saved.dbVersion === TARGET, `got ${saved.dbVersion}`);
   }
@@ -88,23 +88,35 @@ async function runAgainst(db, name) {
     check('dbVersion untouched', saved.dbVersion === TARGET);
   }
 
-  // --- Test 4: database newer than target (e.g. app version 1.3.0) is safe ---
+  // --- Test 4: database newer than target (e.g. a future 1.4.0) is safe ---
   console.log('\nTest 4: database newer than migration target');
   {
-    const db = makeDb('1.3.0');
+    const db = makeDb('1.4.0');
     const { migrator, saved } = await runAgainst(db, 'newer');
     check('needsMigration() is false for newer db', migrator.needsMigration() === false);
-    check('dbVersion NOT downgraded', saved.dbVersion === '1.3.0', `got ${saved.dbVersion}`);
+    check('dbVersion NOT downgraded', saved.dbVersion === '1.4.0', `got ${saved.dbVersion}`);
   }
 
-  // --- Test 5: the real db.json does not need migration ---
-  console.log('\nTest 5: real production db.json');
+  // --- Test 5: the real db.json migrates cleanly (on a copy - original untouched) ---
+  console.log('\nTest 5: real production db.json (migrated on a copy)');
   {
     const realPath = path.join(__dirname, 'db.json');
     if (fs.existsSync(realPath)) {
       const real = JSON.parse(fs.readFileSync(realPath, 'utf8'));
-      const migrator = new DatabaseMigrations(real, realPath);
-      check(`real db (v${real.dbVersion || 'none'}) needs no migration`, migrator.needsMigration() === false);
+      const originalVersion = real.dbVersion || 'none';
+      const repoCount = real.starredRepos.length;
+      const listCount = real.lists.length;
+      const copy = JSON.parse(JSON.stringify(real));
+      const copyPath = path.join(tmpDir, 'real-copy.json');
+      fs.writeFileSync(copyPath, JSON.stringify(copy, null, 2));
+      const migrator = new DatabaseMigrations(copy, copyPath);
+      if (migrator.needsMigration()) {
+        await migrator.backupDatabase();
+        await migrator.runMigrations();
+      }
+      check(`real db reaches target (v${originalVersion} → v${copy.dbVersion})`, copy.dbVersion === TARGET, `got ${copy.dbVersion}`);
+      check('repo count preserved', copy.starredRepos.length === repoCount, `${copy.starredRepos.length} vs ${repoCount}`);
+      check('list count preserved', copy.lists.length === listCount, `${copy.lists.length} vs ${listCount}`);
     } else {
       console.log('  ⏭️  db.json not present, skipped');
     }
