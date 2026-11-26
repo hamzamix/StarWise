@@ -96,7 +96,9 @@ const KEY_FOR = {
   openai: 'OPENAI_API_KEY',
   anthropic: 'ANTHROPIC_API_KEY',
   openrouter: 'OPENROUTER_API_KEY',
-  nvidia: 'NVIDIA_API_KEY'
+  nvidia: 'NVIDIA_API_KEY',
+  deepseek: 'DEEPSEEK_API_KEY',
+  xiaomi: 'XIAOMI_API_KEY'
 };
 function envValue(name) {
   const text = fs.readFileSync(path.join(__dirname, '.env'), 'utf8');
@@ -129,18 +131,19 @@ require('./index.js');
     const { status, data } = await get('/api/ai/providers');
     check('HTTP 200', status === 200, `got ${status}`);
     const names = (data.providers || []).map(p => p.name);
-    check('6 providers listed', names.length === 6, JSON.stringify(names));
+    check('8 providers listed', names.length === 8, JSON.stringify(names));
     check('opencode provider present', names.includes('opencode'));
+    check('deepseek and xiaomi providers present', names.includes('deepseek') && names.includes('xiaomi'));
     const opencode = (data.providers || []).find(p => p.name === 'opencode');
     check('opencode is kind:cli', opencode?.kind === 'cli', JSON.stringify(opencode));
     check('opencode detected as installed', opencode?.configured === true);
     const apis = (data.providers || []).filter(p => p.kind === 'api');
-    check('other 5 are kind:api', apis.length === 5, JSON.stringify(apis.map(p => `${p.name}:${p.kind}`)));
+    check('other 7 are kind:api', apis.length === 7, JSON.stringify(apis.map(p => `${p.name}:${p.kind}`)));
     check('configured flags match .env key presence',
       apis.every(p => p.configured === !!envValue(KEY_FOR[p.name])),
       JSON.stringify(apis.map(p => `${p.name}:${p.configured}(want ${!!envValue(KEY_FOR[p.name])})`)));
-    check('defaults map has all 6 entries',
-      data.defaults && Object.keys(data.defaults).length === 6, JSON.stringify(data.defaults));
+    check('defaults map has all 8 entries',
+      data.defaults && Object.keys(data.defaults).length === 8, JSON.stringify(data.defaults));
     check('currentModels is an object',
       data.currentModels && typeof data.currentModels === 'object', JSON.stringify(data.currentModels));
     check('currentProvider is a known provider', names.includes(data.currentProvider), String(data.currentProvider));
@@ -154,6 +157,8 @@ require('./index.js');
     anthropic: m => m.length > 0 && m.every(x => typeof x.id === 'string' && x.name),
     openrouter: m => m.length > 50 && m.every(x => typeof x.id === 'string' && x.name),
     nvidia: m => m.length > 5 && m.every(x => typeof x.id === 'string'),
+    deepseek: m => m.length >= 1 && m.every(x => typeof x.id === 'string' && x.name),
+    xiaomi: m => m.length >= 3 && m.every(x => x.id.startsWith('mimo-')),
     opencode: m => m.length > 50 && m.every(x => x.id.includes('/'))
   };
   for (const provider of Object.keys(modelChecks)) {

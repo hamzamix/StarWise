@@ -3583,6 +3583,8 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
         { name: 'anthropic', kind: 'api', displayName: 'Anthropic Claude', description: 'Strong technical analysis with Claude' },
         { name: 'openrouter', kind: 'api', displayName: 'OpenRouter', description: 'Access various models via OpenRouter' },
         { name: 'nvidia', kind: 'api', displayName: 'NVIDIA Build API', description: 'Llama, Mistral & more via NVIDIA hosted inference' },
+        { name: 'deepseek', kind: 'api', displayName: 'DeepSeek', description: 'DeepSeek V4 Flash / Pro via the official API' },
+        { name: 'xiaomi', kind: 'api', displayName: 'Xiaomi MiMo', description: "MiMo V2.6 models via Xiaomi's MiMo API" },
         { name: 'opencode', kind: 'cli', displayName: 'OpenCode (CLI)', description: 'Uses your installed opencode CLI - no API key needed' }
       ]);
     } finally {

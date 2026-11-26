@@ -383,6 +383,64 @@ class NvidiaProvider extends AIProvider {
   }
 }
 
+// DeepSeek Provider (OpenAI-compatible)
+class DeepseekProvider extends AIProvider {
+  constructor(apiKey, model) {
+    super('deepseek', apiKey);
+    this.model = model || 'deepseek-flash';
+    this.client = new OpenAI({
+      apiKey,
+      baseURL: 'https://api.deepseek.com'
+    });
+  }
+
+  async complete(prompt, opts = {}) {
+    const params = {
+      model: this.model,
+      messages: [{ role: "user", content: prompt }],
+      // DeepSeek models default to thinking mode, where reasoning tokens
+      // consume max_tokens and can truncate JSON answers - keep thinking
+      // off for our structured tagging/organize prompts.
+      extra_body: { thinking: { type: 'disabled' } }
+    };
+    if (opts.json) params.response_format = { type: 'json_object' };
+    if (opts.maxTokens) params.max_tokens = opts.maxTokens;
+
+    const response = await this.client.chat.completions.create(params);
+    return (response.choices[0].message.content || '').trim();
+  }
+}
+
+// Xiaomi MiMo Provider (OpenAI-compatible)
+// Works with both billing modes: pay-as-you-go (sk- key, default base URL)
+// and Token Plan (tp-/ttp- key + regional base URL via XIAOMI_API_URL,
+// e.g. https://token-plan-ams.xiaomimimo.com/v1).
+class XiaomiProvider extends AIProvider {
+  constructor(apiKey, model) {
+    super('xiaomi', apiKey);
+    this.model = model || 'mimo-v2.6-flash';
+    this.client = new OpenAI({
+      apiKey,
+      baseURL: process.env.XIAOMI_API_URL || 'https://api.xiaomimimo.com/v1'
+    });
+  }
+
+  async complete(prompt, opts = {}) {
+    const params = {
+      model: this.model,
+      messages: [{ role: "user", content: prompt }],
+      // MiMo counts thinking tokens against the output budget, which can
+      // truncate JSON answers - keep thinking off for structured prompts.
+      extra_body: { thinking: { type: 'disabled' } }
+    };
+    if (opts.json) params.response_format = { type: 'json_object' };
+    if (opts.maxTokens) params.max_completion_tokens = opts.maxTokens;
+
+    const response = await this.client.chat.completions.create(params);
+    return (response.choices[0].message.content || '').trim();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // OpenCode CLI Provider
 // Uses the locally installed `opencode` binary instead of an API key: it
@@ -599,7 +657,11 @@ class OpencodeProvider extends AIProvider {
     // Prompt as a single argv entry; newlines flattened so it stays one line
     args.push(prompt.replace(/\s*\n\s*/g, ' '));
 
-    const { stdout, stderr } = await runOpencodeProcess(invocation, args, { timeoutMs: 90000 });
+    // Slow providers can exceed 90s (cold starts, queues) - tunable via
+    // OPENCODE_TIMEOUT_MS, but always bounded so a dead model cannot hang
+    // a bulk tagging run forever.
+    const timeoutMs = parseInt(process.env.OPENCODE_TIMEOUT_MS || '150000', 10) || 150000;
+    const { stdout, stderr } = await runOpencodeProcess(invocation, args, { timeoutMs });
     const text = extractOpencodeText(stdout);
     if (!text) {
       throw new Error(`opencode returned no text${stderr ? `: ${stderr.trim().slice(0, 300)}` : ''}`);
@@ -619,7 +681,9 @@ function createAIProvider(providerName, model) {
     openai: process.env.OPENAI_API_KEY,
     anthropic: process.env.ANTHROPIC_API_KEY,
     openrouter: process.env.OPENROUTER_API_KEY,
-    nvidia: process.env.NVIDIA_API_KEY
+    nvidia: process.env.NVIDIA_API_KEY,
+    deepseek: process.env.DEEPSEEK_API_KEY,
+    xiaomi: process.env.XIAOMI_API_KEY
   };
 
   const apiKey = apiKeys[providerName];
@@ -638,6 +702,10 @@ function createAIProvider(providerName, model) {
       return new OpenRouterProvider(apiKey, model);
     case 'nvidia':
       return new NvidiaProvider(apiKey, model);
+    case 'deepseek':
+      return new DeepseekProvider(apiKey, model);
+    case 'xiaomi':
+      return new XiaomiProvider(apiKey, model);
     default:
       throw new Error(`Unknown provider: ${providerName}`);
   }
@@ -650,6 +718,8 @@ const PROVIDER_DEFAULTS = {
   anthropic: 'claude-3-5-sonnet-20241022',
   openrouter: 'google/gemini-2.0-flash-lite-preview-02-05:free',
   nvidia: 'meta/llama-3.1-70b-instruct',
+  deepseek: 'deepseek-flash',
+  xiaomi: 'mimo-v2.6-flash',
   opencode: null // null -> opencode's own configured default model
 };
 
@@ -1523,7 +1593,19 @@ async function getTagsFromAI(repo) {
 
   try {
     const provider = createAIProvider(providerName, model);
-    return await provider.generateTags(repo);
+    const result = await provider.generateTags(repo);
+    if (!result.error) return result;
+    // The provider call failed (timeout, API error, unparseable answer...):
+    // try the Gemini fallback before degrading to a single language tag.
+    if (providerName !== 'gemini' && process.env.API_KEY) {
+      try {
+        console.log(`Falling back to gemini for ${repo.full_name} after ${providerName} error`);
+        return await createAIProvider('gemini').generateTags(repo);
+      } catch (fallbackError) {
+        console.error("Fallback to Gemini also failed:", fallbackError);
+      }
+    }
+    return result;
   } catch (error) {
     console.error(`Error with ${providerName} provider for repo:`, repo.full_name, error);
     // Fallback to Gemini if available
@@ -2156,6 +2238,8 @@ app.get('/api/ai/providers', ensureAuth, async (req, res) => {
     { name: 'anthropic', kind: 'api', displayName: 'Anthropic Claude', description: 'Strong technical analysis with Claude' },
     { name: 'openrouter', kind: 'api', displayName: 'OpenRouter', description: 'Access various models via OpenRouter' },
     { name: 'nvidia', kind: 'api', displayName: 'NVIDIA Build API', description: 'Llama, Mistral & more via NVIDIA hosted inference' },
+    { name: 'deepseek', kind: 'api', displayName: 'DeepSeek', description: 'DeepSeek V4 Flash / Pro via the official API' },
+    { name: 'xiaomi', kind: 'api', displayName: 'Xiaomi MiMo', description: "MiMo V2.6 models via Xiaomi's MiMo API (pay-as-you-go or Token Plan)" },
     { name: 'opencode', kind: 'cli', displayName: 'OpenCode (CLI)', description: 'Uses your installed opencode CLI and its configured models - no API key needed' }
   ];
 
@@ -2165,6 +2249,8 @@ app.get('/api/ai/providers', ensureAuth, async (req, res) => {
     anthropic: !!process.env.ANTHROPIC_API_KEY,
     openrouter: !!process.env.OPENROUTER_API_KEY,
     nvidia: !!process.env.NVIDIA_API_KEY,
+    deepseek: !!process.env.DEEPSEEK_API_KEY,
+    xiaomi: !!process.env.XIAOMI_API_KEY,
     opencode: (await detectOpencode()).installed
   };
 
@@ -2219,7 +2305,15 @@ app.post('/api/ai/provider', ensureAuth, async (req, res) => {
 // ---------------------------------------------------------------------------
 const modelListCache = new Map(); // provider -> { expires, models }
 const MODEL_LIST_TTL_MS = 30 * 60 * 1000;
-const KNOWN_MODEL_PROVIDERS = ['gemini', 'openai', 'anthropic', 'openrouter', 'nvidia', 'opencode'];
+const KNOWN_MODEL_PROVIDERS = ['gemini', 'openai', 'anthropic', 'openrouter', 'nvidia', 'deepseek', 'xiaomi', 'opencode'];
+
+// Official Xiaomi MiMo model catalogue - fallback when GET /models is
+// unavailable on some MiMo endpoints (docs model enum, v2.6 series)
+const XIAOMI_MODEL_CATALOGUE = [
+  { id: 'mimo-v2.6-flash', name: 'MiMo-V2.6-Flash' },
+  { id: 'mimo-v2.6-pro', name: 'MiMo-V2.6-Pro' },
+  { id: 'mimo-v2.6-pro-ultraspeed', name: 'MiMo-V2.6-Pro-Ultraspeed' }
+];
 
 // Heuristics hiding obviously non-chat models from the picker
 const MODEL_EXCLUDE_PATTERNS = {
@@ -2298,6 +2392,42 @@ async function fetchModelsForProvider(provider) {
         .filter(id => id && !exclude.test(id))
         .sort()
         .map(id => ({ id, name: id }));
+    }
+    case 'deepseek': {
+      if (!process.env.DEEPSEEK_API_KEY) throw new Error('DeepSeek API key not configured (DEEPSEEK_API_KEY in backend/.env)');
+      const response = await axios.get('https://api.deepseek.com/models', {
+        headers: { 'Authorization': `Bearer ${process.env.DEEPSEEK_API_KEY}` },
+        timeout: 30000
+      });
+      return (response.data.data || [])
+        .map(m => ({ id: m.id, name: m.name || m.id }))
+        .filter(m => m.id && !exclude.test(m.id))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    }
+    case 'xiaomi': {
+      if (!process.env.XIAOMI_API_KEY) throw new Error('Xiaomi MiMo API key not configured (XIAOMI_API_KEY in backend/.env)');
+      const baseURL = process.env.XIAOMI_API_URL || 'https://api.xiaomimimo.com/v1';
+      try {
+        const response = await axios.get(`${baseURL}/models`, {
+          // Both auth styles found in the MiMo docs are sent; either suffices
+          headers: {
+            'Authorization': `Bearer ${process.env.XIAOMI_API_KEY}`,
+            'api-key': process.env.XIAOMI_API_KEY
+          },
+          timeout: 30000
+        });
+        return (response.data.data || [])
+          .map(m => ({ id: m.id, name: m.name || m.id }))
+          .filter(m => m.id && !exclude.test(m.id))
+          .sort((a, b) => a.id.localeCompare(b.id));
+      } catch (error) {
+        // Some MiMo endpoints lack GET /models: fall back to the official
+        // catalogue instead of failing the picker. Auth/key errors still throw.
+        if (error.response && (error.response.status === 404 || error.response.status === 501)) {
+          return XIAOMI_MODEL_CATALOGUE;
+        }
+        throw error;
+      }
     }
     case 'opencode': {
       const invocation = resolveOpencodeInvocation();
