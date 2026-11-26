@@ -3507,8 +3507,12 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
   const [providers, setProviders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedProvider, setSelectedProvider] = useState(initialProvider);
-  const [openRouterModels, setOpenRouterModels] = useState([]);
-  const [selectedModel, setSelectedModel] = useState('');
+  const [availableModels, setAvailableModels] = useState([]);
+  // Per-provider selections: defaults merged with whatever the user saved.
+  // null/undefined means "use the provider default" (always the case for
+  // opencode until the user picks a model explicitly).
+  const [selectedModels, setSelectedModels] = useState({});
+  const [providerDefaults, setProviderDefaults] = useState({});
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelError, setModelError] = useState(null);
   const [enableRateLimitRetry, setEnableRateLimitRetry] = useState(true);
@@ -3519,6 +3523,10 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
   const [allTags, setAllTags] = useState([]);
   const [tagSearch, setTagSearch] = useState('');
 
+  // Derived: the current provider's model, from the per-provider map
+  const selectedModel = selectedModels[selectedProvider] ?? '';
+  const providerMeta = (providers || []).find(p => p.name === selectedProvider);
+
   useEffect(() => {
     if (open) {
       fetchProviders();
@@ -3526,8 +3534,8 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
   }, [open]);
 
   useEffect(() => {
-    if (selectedProvider === 'openrouter') {
-      fetchOpenRouterModels();
+    if (selectedProvider) {
+      fetchModelsForProvider(selectedProvider);
     }
   }, [selectedProvider]);
 
@@ -3541,9 +3549,9 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
       } else {
         setProviders(res.data.providers || []);
         setSelectedProvider(res.data.currentProvider);
-        if (res.data.currentModel) {
-          setSelectedModel(res.data.currentModel);
-        }
+        setProviderDefaults(res.data.defaults || {});
+        // Merge provider defaults with the user's saved per-provider choices
+        setSelectedModels({ ...(res.data.defaults || {}), ...(res.data.currentModels || {}) });
         if (typeof res.data.enableRateLimitRetry === 'boolean') {
           setEnableRateLimitRetry(res.data.enableRateLimitRetry);
         }
@@ -3570,35 +3578,49 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
       console.error('Failed to fetch providers', error);
       // Fallback
       setProviders([
-        { name: 'gemini', displayName: 'Google Gemini', description: 'Fast and accurate tagging with Gemini 2.5 Flash' },
-        { name: 'openai', displayName: 'OpenAI GPT-4', description: 'Advanced reasoning with GPT-4' },
-        { name: 'anthropic', displayName: 'Anthropic Claude', description: 'Strong technical analysis with Claude' },
-        { name: 'openrouter', displayName: 'OpenRouter', description: 'Access various models via OpenRouter' }
+        { name: 'gemini', kind: 'api', displayName: 'Google Gemini', description: 'Fast and accurate tagging with Gemini 2.5 Flash' },
+        { name: 'openai', kind: 'api', displayName: 'OpenAI GPT-4', description: 'Advanced reasoning with GPT-4' },
+        { name: 'anthropic', kind: 'api', displayName: 'Anthropic Claude', description: 'Strong technical analysis with Claude' },
+        { name: 'openrouter', kind: 'api', displayName: 'OpenRouter', description: 'Access various models via OpenRouter' },
+        { name: 'nvidia', kind: 'api', displayName: 'NVIDIA Build API', description: 'Llama, Mistral & more via NVIDIA hosted inference' },
+        { name: 'opencode', kind: 'cli', displayName: 'OpenCode (CLI)', description: 'Uses your installed opencode CLI - no API key needed' }
       ]);
     } finally {
       setLoading(false);
     }
   };
 
-  const fetchOpenRouterModels = async () => {
+  const modelsRequestRef = useRef(0);
+
+  const fetchModelsForProvider = async (provider) => {
+    const requestId = ++modelsRequestRef.current;
+    const isCurrent = () => modelsRequestRef.current === requestId;
+    const meta = (providers || []).find(p => p.name === provider);
+    setAvailableModels([]);
+    // Providers we know cannot list models right now: show a hint instead
+    // of firing a request we know will fail.
+    if (meta && meta.kind === 'api' && !meta.configured) {
+      setModelError(`${meta.displayName} is not configured. Add its API key to backend/.env and restart the server.`);
+      setLoadingModels(false);
+      return;
+    }
+    if (meta && meta.kind === 'cli' && !meta.configured) {
+      setModelError('opencode CLI not found. Install it with: npm install -g opencode-ai');
+      setLoadingModels(false);
+      return;
+    }
     setLoadingModels(true);
     setModelError(null);
     try {
-      const res = await axios.get(`${API_BASE_URL}/api/openrouter/models`);
-      setOpenRouterModels(res.data);
-      if (!selectedModel && res.data.length > 0) {
-        // Default to the first one or a specific one if possible, but let's just pick 0 or keep empty
-        // Usually good to have a default if none selected.
-        // Let's try to find our default one
-        const defaultModel = res.data.find(m => m.id === 'google/gemini-2.0-flash-lite-preview-02-05:free');
-        if (defaultModel) setSelectedModel(defaultModel.id);
-        else setSelectedModel(res.data[0].id);
-      }
+      const res = await axios.get(`${API_BASE_URL}/api/ai/models`, { params: { provider } });
+      if (!isCurrent()) return; // a newer provider switch superseded this call
+      setAvailableModels(res.data.models || []);
     } catch (error) {
-      console.error('Failed to fetch OpenRouter models', error);
-      setModelError('Failed to load models. Check your API Key.');
+      if (!isCurrent()) return;
+      console.error(`Failed to fetch models for ${provider}`, error);
+      setModelError(error.response?.data?.error || 'Failed to load models.');
     } finally {
-      setLoadingModels(false);
+      if (isCurrent()) setLoadingModels(false);
     }
   };
 
@@ -3606,7 +3628,8 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
     try {
       await axios.post(`${API_BASE_URL}/api/ai/provider`, {
         provider: selectedProvider,
-        model: (selectedProvider === 'openrouter' || selectedProvider === 'nvidia') ? selectedModel : undefined,
+        model: selectedModel || null,
+        models: selectedModels,
         enableRateLimitRetry,
         autoUnstarEnabled,
         autoUnstarYears,
@@ -3652,7 +3675,9 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
                       <Typography variant="caption" color="text.secondary">{provider.description}</Typography>
                     </Box>
                     <Chip
-                      label={provider.configured ? 'Configured' : 'Key Required'}
+                      label={provider.kind === 'cli'
+                        ? (provider.configured ? 'Installed' : 'Not installed')
+                        : (provider.configured ? 'Configured' : 'Key Required')}
                       size="small"
                       color={provider.configured ? 'success' : 'default'}
                       variant={provider.configured ? 'filled' : 'outlined'}
@@ -3663,64 +3688,63 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
               ))}
             </Select>
 
-            {selectedProvider === 'openrouter' && (
-              <Box sx={{ mt: 2, p: 2, bgcolor: 'background.default', borderRadius: 1 }}>
-                <Typography variant="subtitle2" sx={{ mb: 1 }}>OpenRouter Model</Typography>
-                {loadingModels ? (
+            {/* Model picker - identical for every provider; the list comes
+                straight from the provider (no manual entry) */}
+            <Box sx={{ mt: 2, p: 2, bgcolor: 'background.default', borderRadius: 1 }}>
+              <Typography variant="subtitle2" sx={{ mb: 1 }}>
+                {providerMeta?.displayName || 'Model'}
+              </Typography>
+              {loadingModels ? (
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                   <CircularProgress size={20} />
-                ) : modelError ? (
-                  <Typography color="error" variant="caption">{modelError}</Typography>
-                ) : (
-                  <Autocomplete
-                    fullWidth
-                    size="small"
-                    options={openRouterModels}
-                    getOptionLabel={(option) => option.name || option.id}
-                    value={openRouterModels.find(m => m.id === selectedModel) || null}
-                    onChange={(event, newValue) => {
-                      setSelectedModel(newValue ? newValue.id : '');
-                    }}
-                    renderInput={(params) => (
-                      <TextField
-                        {...params}
-                        placeholder="Search models..."
-                        helperText={selectedModel ? `Selected ID: ${selectedModel}` : ''}
-                      />
-                    )}
-                    renderOption={(props, option) => {
-                      const { key, ...otherProps } = props;
-                      return (
-                        <li key={key} {...otherProps}>
-                          <Box sx={{ width: '100%' }}>
-                            <Typography variant="body2">{option.name}</Typography>
-                            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.7rem' }}>
-                              {option.id}
-                            </Typography>
-                          </Box>
-                        </li>
-                      );
-                    }}
-                  />
-                )}
-              </Box>
-            )}
-
-            {selectedProvider === 'nvidia' && (
-              <Box sx={{ mt: 2, p: 2, bgcolor: 'background.default', borderRadius: 1 }}>
-                <Typography variant="subtitle2" sx={{ mb: 1 }}>NVIDIA Model</Typography>
-                <TextField
+                  <Typography variant="caption" color="text.secondary">Loading models…</Typography>
+                </Box>
+              ) : modelError ? (
+                <Typography color="error" variant="caption">{modelError}</Typography>
+              ) : availableModels.length === 0 ? (
+                <Typography variant="caption" color="text.secondary">
+                  No models available for this provider.
+                </Typography>
+              ) : (
+                <Autocomplete
                   fullWidth
                   size="small"
-                  value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                  placeholder="e.g. meta/llama-3.1-70b-instruct"
-                  helperText="Enter any model ID available on build.nvidia.com"
+                  options={availableModels}
+                  getOptionLabel={(option) => option.name || option.id}
+                  value={availableModels.find(m => m.id === selectedModel) || null}
+                  onChange={(event, newValue) => {
+                    setSelectedModels(prev => ({
+                      ...prev,
+                      [selectedProvider]: newValue ? newValue.id : null
+                    }));
+                  }}
+                  renderInput={(params) => (
+                    <TextField
+                      {...params}
+                      placeholder="Search models..."
+                      helperText={selectedModel
+                        ? `Selected ID: ${selectedModel}`
+                        : selectedProvider === 'opencode'
+                          ? 'Empty = use your opencode default model'
+                          : `Empty = provider default (${providerDefaults[selectedProvider] || 'unset'})`}
+                    />
+                  )}
+                  renderOption={(props, option) => {
+                    const { key, ...otherProps } = props;
+                    return (
+                      <li key={key} {...otherProps}>
+                        <Box sx={{ width: '100%' }}>
+                          <Typography variant="body2">{option.name}</Typography>
+                          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontSize: '0.7rem' }}>
+                            {option.id}
+                          </Typography>
+                        </Box>
+                      </li>
+                    );
+                  }}
                 />
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
-                  Popular: meta/llama-3.1-70b-instruct, mistralai/mistral-7b-instruct, nvidia/nemotron-4-340b-instruct
-                </Typography>
-              </Box>
-            )}
+              )}
+            </Box>
             {/* Accent Color Setting */}
             <Box sx={{ mt: 3, pt: 2, borderTop: '1px solid', borderColor: 'divider' }}>
               <Typography variant="subtitle2" sx={{ mb: 1 }}>Appearance</Typography>
@@ -4187,7 +4211,7 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
 
 
   // Version management state - use injected version from build time
-  const [currentVersion] = useState(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.3.0');
+  const [currentVersion] = useState(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.4.0');
   const [hasUpdate, setHasUpdate] = useState(false);
   const [latestVersion, setLatestVersion] = useState(null);
 

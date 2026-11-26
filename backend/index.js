@@ -11,6 +11,8 @@ const fs = require('fs').promises;
 const path = require('path');
 const archiver = require('archiver');
 const { createWriteStream, existsSync, mkdirSync } = require('fs');
+const { spawn } = require('child_process');
+const os = require('os');
 const DatabaseMigrations = require('./migrations');
 
 
@@ -89,6 +91,16 @@ async function loadDb() {
       await saveDb(); // Create the initial file
     } else {
       console.error('Failed to load database:', error);
+      // Preserve the unreadable file before anything can overwrite it -
+      // booting with an empty in-memory db would otherwise wipe the real
+      // data on the next save.
+      try {
+        const corruptPath = `${dbPath}.corrupt.${Date.now()}`;
+        await fs.copyFile(dbPath, corruptPath);
+        console.error(`Corrupt database preserved at: ${corruptPath}`);
+      } catch (copyError) {
+        console.error('Could not preserve corrupt database file:', copyError.message);
+      }
     }
   }
 }
@@ -96,9 +108,15 @@ async function loadDb() {
 
 async function saveDb() {
   try {
-    await fs.writeFile(dbPath, JSON.stringify(db, null, 2), 'utf8');
+    // Write to a temp file, then rename over db.json: a crash or
+    // process.exit() mid-write can never truncate the real database
+    // (rename replaces the target atomically enough for our purposes).
+    const tmpPath = `${dbPath}.tmp`;
+    await fs.writeFile(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+    await fs.rename(tmpPath, dbPath);
   } catch (error) {
     console.error('Failed to save database:', error);
+    try { await fs.unlink(`${dbPath}.tmp`); } catch (e) { /* no leftover */ }
   }
 }
 
@@ -193,112 +211,121 @@ class AIProvider {
   constructor(name, apiKey) {
     this.name = name;
     this.apiKey = apiKey;
+    this.model = null;
   }
 
-  async generateTags(repo) {
-    throw new Error('generateTags must be implemented by subclass');
+  // Send a raw prompt to the model and return its text response.
+  //   opts.json    -> ask for a JSON answer (provider-specific mechanism)
+  //   opts.schema  -> strict response schema (Gemini only)
+  //   opts.maxTokens -> cap on response size
+  async complete(prompt, opts = {}) {
+    throw new Error('complete must be implemented by subclass');
   }
+
+  // Shared tagging entry point: prompt + complete() + tolerant JSON parse
+  async generateTags(repo) {
+    try {
+      const rawText = await this.complete(buildTagPrompt(repo), {
+        json: true,
+        schema: TAGS_RESPONSE_SCHEMA,
+        maxTokens: 1000
+      });
+      return { tags: parseTagsResponse(rawText), error: null };
+    } catch (error) {
+      console.error(`Error with ${this.name} provider for repo:`, repo.full_name, error.message || error);
+      return { tags: [repo.language || "tagging-error"], error: error };
+    }
+  }
+}
+
+// The prompt every provider receives for per-repo tagging
+function buildTagPrompt(repo) {
+  return `Analyze the following GitHub repository information and generate up to 8 relevant, concise, technical keywords as tags.
+      - Repository Name: ${repo.full_name}
+      - Primary Language: ${repo.language}
+      - Description: ${repo.description}
+
+      Return only a JSON object with a "tags" array of strings. Example: {"tags": ["react", "state-management", "frontend", "library", "redux", "flux", "javascript", "ui"]}`;
+}
+
+// Strict schema for Gemini tagging responses
+const TAGS_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: { tags: { type: Type.ARRAY, items: { type: Type.STRING } } }
+};
+
+// Tolerant parser: strips markdown fences and any prose around the JSON
+function parseTagsResponse(rawText) {
+  let jsonText = (rawText || '').trim();
+  if (jsonText.includes('```')) {
+    jsonText = jsonText.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+  }
+  const match = jsonText.match(/\{[\s\S]*\}/);
+  const result = JSON.parse(match ? match[0] : jsonText);
+  if (!Array.isArray(result.tags)) throw new Error('Response JSON has no "tags" array');
+  return result.tags;
 }
 
 // Google Gemini Provider
 class GeminiProvider extends AIProvider {
-  constructor(apiKey) {
+  constructor(apiKey, model) {
     super('gemini', apiKey);
     this.ai = new GoogleGenAI({ apiKey });
+    this.model = model || 'gemini-2.5-flash';
   }
 
-  async generateTags(repo) {
-    try {
-      const prompt = `Analyze the following GitHub repository information and generate up to 8 relevant, concise, technical keywords as tags.
-      - Repository Name: ${repo.full_name}
-      - Primary Language: ${repo.language}
-      - Description: ${repo.description}
-      
-      Return only a JSON object with a "tags" array of strings. Example: {"tags": ["react", "state-management", "frontend", "library", "redux", "flux", "javascript", "ui"]}`;
+  async complete(prompt, opts = {}) {
+    const config = {};
+    if (opts.json) config.responseMimeType = 'application/json';
+    if (opts.schema) config.responseSchema = opts.schema;
+    if (opts.maxTokens) config.maxOutputTokens = opts.maxTokens;
 
-      const response = await this.ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: { tags: { type: Type.ARRAY, items: { type: Type.STRING } } }
-          }
-        }
-      });
-
-      const jsonText = response.text.trim();
-      const result = JSON.parse(jsonText);
-      return { tags: result.tags || [], error: null };
-    } catch (error) {
-      console.error("Error calling Gemini API for repo:", repo.full_name, error);
-      return { tags: [repo.language || "tagging-error"], error: error };
-    }
+    const response = await this.ai.models.generateContent({
+      model: this.model,
+      contents: prompt,
+      config
+    });
+    return (response.text || '').trim();
   }
 }
 
 // OpenAI Provider
 class OpenAIProvider extends AIProvider {
-  constructor(apiKey) {
+  constructor(apiKey, model) {
     super('openai', apiKey);
     this.client = new OpenAI({ apiKey });
+    this.model = model || 'gpt-4';
   }
 
-  async generateTags(repo) {
-    try {
-      const prompt = `Analyze the following GitHub repository information and generate up to 8 relevant, concise, technical keywords as tags.
-      - Repository Name: ${repo.full_name}
-      - Primary Language: ${repo.language}
-      - Description: ${repo.description}
-      
-      Return only a JSON object with a "tags" array of strings. Example: {"tags": ["react", "state-management", "frontend", "library", "redux", "flux", "javascript", "ui"]}`;
+  async complete(prompt, opts = {}) {
+    const params = {
+      model: this.model,
+      messages: [{ role: "user", content: prompt }]
+    };
+    if (opts.json) params.response_format = { type: 'json_object' };
+    if (opts.maxTokens) params.max_tokens = opts.maxTokens;
 
-      const response = await this.client.chat.completions.create({
-        model: "gpt-4",
-        messages: [{ role: "user", content: prompt }],
-        response_format: { type: "json_object" }
-      });
-
-      const jsonText = response.choices[0].message.content.trim();
-      const result = JSON.parse(jsonText);
-      return { tags: result.tags || [], error: null };
-    } catch (error) {
-      console.error("Error calling OpenAI API for repo:", repo.full_name, error);
-      return { tags: [repo.language || "tagging-error"], error: error };
-    }
+    const response = await this.client.chat.completions.create(params);
+    return (response.choices[0].message.content || '').trim();
   }
 }
 
 // Anthropic Claude Provider
 class AnthropicProvider extends AIProvider {
-  constructor(apiKey) {
+  constructor(apiKey, model) {
     super('anthropic', apiKey);
     this.client = new Anthropic({ apiKey });
+    this.model = model || 'claude-3-5-sonnet-20241022';
   }
 
-  async generateTags(repo) {
-    try {
-      const prompt = `Analyze the following GitHub repository information and generate up to 8 relevant, concise, technical keywords as tags.
-      - Repository Name: ${repo.full_name}
-      - Primary Language: ${repo.language}
-      - Description: ${repo.description}
-      
-      Return only a JSON object with a "tags" array of strings. Example: {"tags": ["react", "state-management", "frontend", "library", "redux", "flux", "javascript", "ui"]}`;
-
-      const response = await this.client.messages.create({
-        model: "claude-3-5-sonnet-20241022",
-        max_tokens: 1000,
-        messages: [{ role: "user", content: prompt }]
-      });
-
-      const jsonText = response.content[0].text.trim();
-      const result = JSON.parse(jsonText);
-      return { tags: result.tags || [], error: null };
-    } catch (error) {
-      console.error("Error calling Anthropic API for repo:", repo.full_name, error);
-      return { tags: [repo.language || "tagging-error"], error: error };
-    }
+  async complete(prompt, opts = {}) {
+    const response = await this.client.messages.create({
+      model: this.model,
+      max_tokens: opts.maxTokens || 8000,
+      messages: [{ role: "user", content: prompt }]
+    });
+    const textBlock = (response.content || []).find(b => b.type === 'text');
+    return (textBlock ? textBlock.text : '').trim();
   }
 }
 
@@ -309,45 +336,28 @@ class OpenRouterProvider extends AIProvider {
     this.model = model || 'google/gemini-2.0-flash-lite-preview-02-05:free';
   }
 
-  async generateTags(repo) {
-    try {
-      const prompt = `Analyze the following GitHub repository information and generate up to 8 relevant, concise, technical keywords as tags.
-      - Repository Name: ${repo.full_name}
-      - Primary Language: ${repo.language}
-      - Description: ${repo.description}
-      
-      Return only a JSON object with a "tags" array of strings. Example: {"tags": ["react", "state-management", "frontend", "library", "redux", "flux", "javascript", "ui"]}`;
-
-      const response = await axios.post(
-        'https://openrouter.ai/api/v1/chat/completions',
-        {
-          model: this.model,
-          messages: [{ role: "user", content: prompt }]
+  async complete(prompt, opts = {}) {
+    const response = await axios.post(
+      'https://openrouter.ai/api/v1/chat/completions',
+      {
+        model: this.model,
+        messages: [{ role: "user", content: prompt }]
+      },
+      {
+        headers: {
+          'Authorization': `Bearer ${this.apiKey}`,
+          'HTTP-Referer': 'https://starwise.app', // Required by OpenRouter
+          'X-Title': 'StarWise'
         },
-        {
-          headers: {
-            'Authorization': `Bearer ${this.apiKey}`,
-            'HTTP-Referer': 'https://starwise.app', // Required by OpenRouter
-            'X-Title': 'StarWise'
-          }
-        }
-      );
-
-      const content = response.data.choices[0].message.content;
-      console.log('OpenRouter Response:', content);
-
-      let jsonText = content.trim();
-      // Remove markdown code blocks if present
-      if (jsonText.includes('```')) {
-        jsonText = jsonText.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+        timeout: 120000
       }
+    );
 
-      const result = JSON.parse(jsonText);
-      return { tags: result.tags || [], error: null };
-    } catch (error) {
-      console.error("Error calling OpenRouter API for repo:", repo.full_name, error.response?.data || error.message);
-      return { tags: [repo.language || "tagging-error"], error: error };
+    const content = response.data?.choices?.[0]?.message?.content;
+    if (content == null) {
+      throw new Error('OpenRouter API returned an empty response. The model may have blocked the request or failed.');
     }
+    return content.trim();
   }
 }
 
@@ -362,36 +372,248 @@ class NvidiaProvider extends AIProvider {
     });
   }
 
-  async generateTags(repo) {
-    try {
-      const prompt = `Analyze the following GitHub repository information and generate up to 8 relevant, concise, technical keywords as tags.
-      - Repository Name: ${repo.full_name}
-      - Primary Language: ${repo.language}
-      - Description: ${repo.description}
-      
-      Return only a JSON object with a "tags" array of strings. Example: {"tags": ["react", "state-management", "frontend", "library", "redux", "flux", "javascript", "ui"]}`;
+  async complete(prompt, opts = {}) {
+    const response = await this.client.chat.completions.create({
+      model: this.model,
+      messages: [{ role: "user", content: prompt }],
+      temperature: 0.2,
+      max_tokens: opts.maxTokens || 512
+    });
+    return (response.choices[0].message.content || '').trim();
+  }
+}
 
-      const response = await this.client.chat.completions.create({
-        model: this.model,
-        messages: [{ role: "user", content: prompt }],
-        temperature: 0.2,
-        max_tokens: 512
-      });
+// ---------------------------------------------------------------------------
+// OpenCode CLI Provider
+// Uses the locally installed `opencode` binary instead of an API key: it
+// authenticates with whatever providers the user configured in opencode
+// itself (`opencode providers` / auth.json).
+// ---------------------------------------------------------------------------
 
-      let jsonText = response.choices[0].message.content.trim();
-      if (jsonText.includes('```')) {
-        jsonText = jsonText.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
-      }
-      const result = JSON.parse(jsonText);
-      return { tags: result.tags || [], error: null };
-    } catch (error) {
-      console.error("Error calling NVIDIA API for repo:", repo.full_name, error.message);
-      return { tags: [repo.language || "tagging-error"], error: error };
+// Env vars injected by wrappers (e.g. OpenChamber's managed config) break the
+// standalone CLI ("Unrecognized key: plugins"), so strip them and let
+// opencode load the user's own config from ~/.config/opencode.
+const OPENCODE_INJECTED_ENV = [
+  'OPENCODE', 'OPENCODE_CONFIG', 'OPENCODE_SESSION_ID',
+  'OPENCODE_TERMINAL', 'OPENCHAMBER_OPENCODE_CWD'
+];
+
+function opencodeCleanEnv() {
+  const env = { ...process.env };
+  OPENCODE_INJECTED_ENV.forEach(k => delete env[k]);
+  return env;
+}
+
+// Resolve how to launch opencode. Prefers spawning the real .exe directly:
+// no cmd.exe involved means no 8191-char command limit (AI-Organize prompts
+// reach ~13 KB) and no shell interpretation of repo descriptions embedded in
+// prompts. Falls back to the npm shim through cmd.exe if needed.
+let opencodeInvocationCache = null; // { file, shell } | 'not-found' | null
+function resolveOpencodeInvocation() {
+  if (opencodeInvocationCache !== null) {
+    return opencodeInvocationCache === 'not-found' ? null : opencodeInvocationCache;
+  }
+
+  const isWin = process.platform === 'win32';
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+
+  for (const dir of pathDirs) {
+    // Direct binary (winget/scoop/manual installs, or a bare .exe on PATH)
+    const exe = path.join(dir, isWin ? 'opencode.exe' : 'opencode');
+    if (existsSync(exe)) {
+      opencodeInvocationCache = { file: exe, shell: false };
+      return opencodeInvocationCache;
     }
+    // npm global shim layout: <npm-root>/opencode.cmd wraps
+    // <npm-root>/node_modules/opencode-ai/bin/opencode.exe
+    if (isWin) {
+      const shim = ['opencode.cmd', 'opencode.ps1']
+        .map(name => path.join(dir, name))
+        .find(existsSync);
+      if (shim) {
+        const npmExe = path.join(dir, 'node_modules', 'opencode-ai', 'bin', 'opencode.exe');
+        if (existsSync(npmExe)) {
+          opencodeInvocationCache = { file: npmExe, shell: false };
+          return opencodeInvocationCache;
+        }
+        opencodeInvocationCache = { file: shim, shell: true };
+        return opencodeInvocationCache;
+      }
+    }
+  }
+  opencodeInvocationCache = 'not-found';
+  return null;
+}
+
+let opencodeVersionCache = null; // { checkedAt, installed, version } | null
+
+// Reset cached detection (used after installs and by tests)
+function resetOpencodeDetection() {
+  opencodeInvocationCache = null;
+  opencodeVersionCache = null;
+}
+
+// Is the opencode CLI installed and runnable? Cached for a few minutes so the
+// settings dialog does not spawn a process on every open.
+async function detectOpencode({ ttlMs = 5 * 60 * 1000 } = {}) {
+  if (opencodeVersionCache && Date.now() - opencodeVersionCache.checkedAt < ttlMs) {
+    return opencodeVersionCache;
+  }
+  const invocation = resolveOpencodeInvocation();
+  if (!invocation) {
+    opencodeVersionCache = { checkedAt: Date.now(), installed: false, version: null };
+    return opencodeVersionCache;
+  }
+  try {
+    const { stdout } = await runOpencodeProcess(invocation, ['--version'], { timeoutMs: 8000 });
+    const version = (stdout || '').trim().split(/\r?\n/)[0] || null;
+    opencodeVersionCache = { checkedAt: Date.now(), installed: true, version };
+  } catch (error) {
+    opencodeVersionCache = { checkedAt: Date.now(), installed: false, version: null, error: error.message };
+  }
+  return opencodeVersionCache;
+}
+
+// Spawn opencode with args. stdin is explicitly closed so the CLI can never
+// block waiting for input; injected wrapper env vars are stripped.
+function runOpencodeProcess(invocation, args, { timeoutMs = 90000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(invocation.file, args, {
+      shell: invocation.shell,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: opencodeCleanEnv()
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { child.kill(); } catch (e) { /* already gone */ }
+      reject(new Error(`opencode timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
+
+    child.stdout.on('data', d => { stdout += d; });
+    child.stderr.on('data', d => { stderr += d; });
+    child.on('error', err => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', code => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve({ stdout, stderr });
+      } else {
+        const detail = (stderr || stdout).trim().slice(0, 400) || 'no output';
+        reject(new Error(`opencode exited with code ${code}: ${detail}`));
+      }
+    });
+  });
+}
+
+// Extract the assistant's final text from `opencode run --format json`.
+// Handles NDJSON event streams, a single JSON document, or plain text.
+function extractOpencodeText(raw) {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+
+  let collected = '';
+  let opencodeError = null;
+  const absorb = (text) => {
+    if (!text) return;
+    // Streams may resend the accumulated text or send deltas: when what we
+    // hold is a prefix of the incoming text, the incoming text is complete.
+    if (collected && text.startsWith(collected)) { collected = text; return; }
+    collected += text;
+  };
+
+  const walk = (node) => {
+    if (node == null) return;
+    if (Array.isArray(node)) { node.forEach(walk); return; }
+    if (typeof node !== 'object') return;
+    if (node.type === 'error' && node.error) {
+      opencodeError = node.error.data?.message || node.error.message || JSON.stringify(node.error);
+    }
+    if (typeof node.text === 'string' &&
+        (node.type === 'text' || node.type === 'text_delta' || node.part?.type === 'text' || !node.type)) {
+      absorb(node.text);
+    }
+    if (typeof node.content === 'string' && node.role === 'assistant') absorb(node.content);
+    for (const value of Object.values(node)) walk(value);
+  };
+
+  // NDJSON event stream?
+  const lines = trimmed.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  let jsonLines = 0;
+  for (const line of lines) {
+    try {
+      walk(JSON.parse(line));
+      jsonLines++;
+    } catch (e) { /* not a JSON line */ }
+  }
+  if (jsonLines > 0) {
+    if (collected) return collected.trim();
+    if (opencodeError) throw new Error(`opencode error: ${opencodeError}`);
+    const sample = lines.slice(-3).join(' | ').slice(0, 400);
+    throw new Error(`opencode produced no assistant text. Last events: ${sample}`);
+  }
+
+  // Single pretty-printed JSON document?
+  try {
+    walk(JSON.parse(trimmed));
+    if (collected) return collected.trim();
+  } catch (e) { /* plain text */ }
+
+  // Plain text (default format): strip markdown fences
+  return trimmed.replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '').trim();
+}
+
+// OpenCode CLI Provider - no API key required
+class OpencodeProvider extends AIProvider {
+  constructor(model) {
+    super('opencode', null);
+    this.model = model || null; // null -> opencode's own configured default model
+  }
+
+  async complete(prompt, opts = {}) {
+    const invocation = resolveOpencodeInvocation();
+    if (!invocation) {
+      throw new Error('opencode CLI not found on PATH. Install it with: npm install -g opencode-ai');
+    }
+
+    const args = ['run', '--format', 'json'];
+    if (this.model) args.push('-m', this.model);
+
+    // Isolated working directory so the CLI never touches the StarWise project
+    const workDir = path.join(os.tmpdir(), 'starwise-opencode');
+    mkdirSync(workDir, { recursive: true });
+    args.push('--dir', workDir);
+
+    // Prompt as a single argv entry; newlines flattened so it stays one line
+    args.push(prompt.replace(/\s*\n\s*/g, ' '));
+
+    const { stdout, stderr } = await runOpencodeProcess(invocation, args, { timeoutMs: 90000 });
+    const text = extractOpencodeText(stdout);
+    if (!text) {
+      throw new Error(`opencode returned no text${stderr ? `: ${stderr.trim().slice(0, 300)}` : ''}`);
+    }
+    return text;
   }
 }
 
 function createAIProvider(providerName, model) {
+  // OpenCode needs no API key - it drives the locally installed CLI
+  if (providerName === 'opencode') {
+    return new OpencodeProvider(model);
+  }
+
   const apiKeys = {
     gemini: process.env.API_KEY,
     openai: process.env.OPENAI_API_KEY,
@@ -400,7 +622,6 @@ function createAIProvider(providerName, model) {
     nvidia: process.env.NVIDIA_API_KEY
   };
 
-
   const apiKey = apiKeys[providerName];
   if (!apiKey) {
     throw new Error(`API key for ${providerName} not found`);
@@ -408,11 +629,11 @@ function createAIProvider(providerName, model) {
 
   switch (providerName) {
     case 'gemini':
-      return new GeminiProvider(apiKey);
+      return new GeminiProvider(apiKey, model);
     case 'openai':
-      return new OpenAIProvider(apiKey);
+      return new OpenAIProvider(apiKey, model);
     case 'anthropic':
-      return new AnthropicProvider(apiKey);
+      return new AnthropicProvider(apiKey, model);
     case 'openrouter':
       return new OpenRouterProvider(apiKey, model);
     case 'nvidia':
@@ -420,6 +641,29 @@ function createAIProvider(providerName, model) {
     default:
       throw new Error(`Unknown provider: ${providerName}`);
   }
+}
+
+// Default model per provider (used when the user has not picked one)
+const PROVIDER_DEFAULTS = {
+  gemini: 'gemini-2.5-flash',
+  openai: 'gpt-4',
+  anthropic: 'claude-3-5-sonnet-20241022',
+  openrouter: 'google/gemini-2.0-flash-lite-preview-02-05:free',
+  nvidia: 'meta/llama-3.1-70b-instruct',
+  opencode: null // null -> opencode's own configured default model
+};
+
+// Resolve the model for a provider from the per-provider map
+// (settings.aiModels). The legacy single settings.aiModel is intentionally
+// NOT used as a fallback: it can hold a different provider's model id.
+function resolveModel(providerName) {
+  const settings = db.settings || {};
+  const fromMap = settings.aiModels ? settings.aiModels[providerName] : undefined;
+  if (fromMap !== undefined && fromMap !== null && fromMap !== '') return fromMap;
+  if (providerName === 'openrouter' && process.env.OPENROUTER_MODEL) {
+    return process.env.OPENROUTER_MODEL;
+  }
+  return PROVIDER_DEFAULTS[providerName] ?? null;
 }
 
 // Scheduling system for automatic backup updates
@@ -1274,8 +1518,8 @@ async function getTagsFromAI(repo) {
   const settings = db.settings || {};
   const providerName = settings.aiProvider || process.env.DEFAULT_AI_PROVIDER || 'gemini';
 
-  // Update factory to pass model from DB if needed
-  const model = settings.aiModel || process.env.OPENROUTER_MODEL;
+  // Per-provider model selection (settings.aiModels), falling back to defaults
+  const model = resolveModel(providerName);
 
   try {
     const provider = createAIProvider(providerName, model);
@@ -1905,13 +2149,14 @@ app.post('/api/cleanup-inactive', ensureAuth, async (req, res) => {
 });
 
 // Get available AI providers
-app.get('/api/ai/providers', ensureAuth, (req, res) => {
+app.get('/api/ai/providers', ensureAuth, async (req, res) => {
   const providers = [
-    { name: 'gemini', displayName: 'Google Gemini', description: 'Fast and accurate tagging with Gemini 2.5 Flash' },
-    { name: 'openai', displayName: 'OpenAI GPT-4', description: 'Advanced reasoning with GPT-4' },
-    { name: 'anthropic', displayName: 'Anthropic Claude', description: 'Strong technical analysis with Claude' },
-    { name: 'openrouter', displayName: 'OpenRouter', description: 'Access various models via OpenRouter' },
-    { name: 'nvidia', displayName: 'NVIDIA Build API', description: 'Llama, Mistral & more via NVIDIA hosted inference' }
+    { name: 'gemini', kind: 'api', displayName: 'Google Gemini', description: 'Fast and accurate tagging with Gemini 2.5 Flash' },
+    { name: 'openai', kind: 'api', displayName: 'OpenAI GPT-4', description: 'Advanced reasoning with GPT-4' },
+    { name: 'anthropic', kind: 'api', displayName: 'Anthropic Claude', description: 'Strong technical analysis with Claude' },
+    { name: 'openrouter', kind: 'api', displayName: 'OpenRouter', description: 'Access various models via OpenRouter' },
+    { name: 'nvidia', kind: 'api', displayName: 'NVIDIA Build API', description: 'Llama, Mistral & more via NVIDIA hosted inference' },
+    { name: 'opencode', kind: 'cli', displayName: 'OpenCode (CLI)', description: 'Uses your installed opencode CLI and its configured models - no API key needed' }
   ];
 
   const configuredKeys = {
@@ -1919,13 +2164,16 @@ app.get('/api/ai/providers', ensureAuth, (req, res) => {
     openai: !!process.env.OPENAI_API_KEY,
     anthropic: !!process.env.ANTHROPIC_API_KEY,
     openrouter: !!process.env.OPENROUTER_API_KEY,
-    nvidia: !!process.env.NVIDIA_API_KEY
+    nvidia: !!process.env.NVIDIA_API_KEY,
+    opencode: (await detectOpencode()).installed
   };
 
   const enrichedProviders = providers.map(p => ({ ...p, configured: configuredKeys[p.name] }));
 
   const currentProvider = db.settings?.aiProvider || process.env.DEFAULT_AI_PROVIDER || 'gemini';
-  const currentModel = db.settings?.aiModel || process.env.OPENROUTER_MODEL;
+  // Per-provider model selections; resolveModel() applies defaults if absent
+  const currentModels = { ...(db.settings?.aiModels || {}) };
+  const currentModel = currentModels[currentProvider] ?? resolveModel(currentProvider);
   const enableRateLimitRetry = db.settings?.enableRateLimitRetry !== false; // default true
   const lastSyncedAt = db.settings?.lastSyncedAt || null;
 
@@ -1933,6 +2181,8 @@ app.get('/api/ai/providers', ensureAuth, (req, res) => {
     providers: enrichedProviders,
     currentProvider,
     currentModel,
+    currentModels,
+    defaults: PROVIDER_DEFAULTS,
     enableRateLimitRetry,
     lastSyncedAt,
     autoUnstarEnabled: db.settings.autoUnstarEnabled,
@@ -1944,9 +2194,16 @@ app.get('/api/ai/providers', ensureAuth, (req, res) => {
 
 // Set default AI provider
 app.post('/api/ai/provider', ensureAuth, async (req, res) => {
-  const { provider, model, enableRateLimitRetry, autoUnstarEnabled, autoUnstarYears, accentColor, tagColors } = req.body;
+  const { provider, model, models, enableRateLimitRetry, autoUnstarEnabled, autoUnstarYears, accentColor, tagColors } = req.body;
   if (provider) db.settings.aiProvider = provider;
-  if (model !== undefined) db.settings.aiModel = model;
+  if (model !== undefined) db.settings.aiModel = model; // legacy single-model field, kept in sync
+  // Per-provider model selections: merge so switching providers never loses
+  // the other providers' choices. Entries may be explicit nulls (= default).
+  if (models && typeof models === 'object' && !Array.isArray(models)) {
+    db.settings.aiModels = { ...(db.settings.aiModels || {}), ...models };
+  } else if (provider && model !== undefined) {
+    db.settings.aiModels = { ...(db.settings.aiModels || {}), [provider]: model || null };
+  }
   if (enableRateLimitRetry !== undefined) db.settings.enableRateLimitRetry = enableRateLimitRetry;
   if (autoUnstarEnabled !== undefined) db.settings.autoUnstarEnabled = autoUnstarEnabled;
   if (autoUnstarYears !== undefined) db.settings.autoUnstarYears = autoUnstarYears;
@@ -1956,27 +2213,127 @@ app.post('/api/ai/provider', ensureAuth, async (req, res) => {
   res.json({ success: true });
 });
 
-// Fetch OpenRouter Models
-app.get('/api/openrouter/models', ensureAuth, async (req, res) => {
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  if (!apiKey) {
-    return res.status(400).json({ error: 'OpenRouter API key not configured' });
+// ---------------------------------------------------------------------------
+// Model listing: every provider exposes its real, current model list so the
+// UI can offer a picker instead of a free-text field.
+// ---------------------------------------------------------------------------
+const modelListCache = new Map(); // provider -> { expires, models }
+const MODEL_LIST_TTL_MS = 30 * 60 * 1000;
+const KNOWN_MODEL_PROVIDERS = ['gemini', 'openai', 'anthropic', 'openrouter', 'nvidia', 'opencode'];
+
+// Heuristics hiding obviously non-chat models from the picker
+const MODEL_EXCLUDE_PATTERNS = {
+  gemini: /embedding|(^|\/)aqa/i,
+  openai: /whisper|dall-e|tts|transcribe|embedding|moderation|search|audio|image|computer-use/i,
+  nvidia: /flux|sdxl|embedding|rerank|upscale|imagen|stable-diffusion/i
+  // anthropic: small all-chat list, openrouter: keep existing show-everything
+  // behaviour, opencode: whatever the user's providers expose.
+};
+
+async function fetchModelsForProvider(provider) {
+  const exclude = MODEL_EXCLUDE_PATTERNS[provider] || /$^/;
+
+  switch (provider) {
+    case 'gemini': {
+      if (!process.env.API_KEY) throw new Error('Gemini API key not configured (API_KEY in backend/.env)');
+      const response = await axios.get('https://generativelanguage.googleapis.com/v1beta/models', {
+        params: { key: process.env.API_KEY, pageSize: 200 },
+        timeout: 30000
+      });
+      return (response.data.models || [])
+        .map(m => ({
+          id: (m.name || '').replace(/^models\//, ''),
+          name: m.displayName || (m.name || '').replace(/^models\//, ''),
+          methods: m.supportedGenerationMethods || []
+        }))
+        .filter(m => m.id.startsWith('gemini-') && m.methods.includes('generateContent') && !exclude.test(m.id))
+        .map(({ id, name }) => ({ id, name }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    }
+    case 'openai': {
+      if (!process.env.OPENAI_API_KEY) throw new Error('OpenAI API key not configured (OPENAI_API_KEY in backend/.env)');
+      const response = await axios.get('https://api.openai.com/v1/models', {
+        headers: { 'Authorization': `Bearer ${process.env.OPENAI_API_KEY}` },
+        timeout: 30000
+      });
+      return (response.data.data || [])
+        .map(m => m.id)
+        .filter(id => id && !exclude.test(id))
+        .sort()
+        .map(id => ({ id, name: id }));
+    }
+    case 'anthropic': {
+      if (!process.env.ANTHROPIC_API_KEY) throw new Error('Anthropic API key not configured (ANTHROPIC_API_KEY in backend/.env)');
+      const response = await axios.get('https://api.anthropic.com/v1/models', {
+        headers: {
+          'x-api-key': process.env.ANTHROPIC_API_KEY,
+          'anthropic-version': '2023-06-01'
+        },
+        params: { limit: 1000 },
+        timeout: 30000
+      });
+      return (response.data.data || [])
+        .map(m => ({ id: m.id, name: m.display_name || m.id }))
+        .filter(m => m.id && !exclude.test(m.id))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    }
+    case 'openrouter': {
+      if (!process.env.OPENROUTER_API_KEY) throw new Error('OpenRouter API key not configured (OPENROUTER_API_KEY in backend/.env)');
+      const response = await axios.get('https://openrouter.ai/api/v1/models', {
+        headers: { 'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}` },
+        timeout: 30000
+      });
+      return (response.data.data || [])
+        .map(m => ({ id: m.id, name: m.name || m.id, pricing: m.pricing }))
+        .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    }
+    case 'nvidia': {
+      if (!process.env.NVIDIA_API_KEY) throw new Error('NVIDIA API key not configured (NVIDIA_API_KEY in backend/.env)');
+      const response = await axios.get('https://integrate.api.nvidia.com/v1/models', {
+        headers: { 'Authorization': `Bearer ${process.env.NVIDIA_API_KEY}` },
+        timeout: 30000
+      });
+      return (response.data.data || [])
+        .map(m => m.id)
+        .filter(id => id && !exclude.test(id))
+        .sort()
+        .map(id => ({ id, name: id }));
+    }
+    case 'opencode': {
+      const invocation = resolveOpencodeInvocation();
+      if (!invocation) throw new Error('opencode CLI not found on PATH');
+      const { stdout } = await runOpencodeProcess(invocation, ['models'], { timeoutMs: 20000 });
+      return stdout
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(l => l && l.includes('/') && !l.includes(' '))
+        .map(id => ({ id, name: id }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+    }
+    default:
+      throw new Error(`Unknown provider: ${provider}`);
+  }
+}
+
+// List real models for a provider (cached for 30 minutes; ?refresh=1 bypasses)
+app.get('/api/ai/models', ensureAuth, async (req, res) => {
+  const provider = String(req.query.provider || '');
+  if (!KNOWN_MODEL_PROVIDERS.includes(provider)) {
+    return res.status(400).json({ error: `Unknown provider. Use one of: ${KNOWN_MODEL_PROVIDERS.join(', ')}` });
+  }
+
+  const cached = modelListCache.get(provider);
+  if (req.query.refresh !== '1' && cached && cached.expires > Date.now()) {
+    return res.json({ provider, models: cached.models, cached: true });
   }
 
   try {
-    const response = await axios.get('https://openrouter.ai/api/v1/models', {
-      headers: { 'Authorization': `Bearer ${apiKey}` }
-    });
-
-    // Sort and format models
-    const models = response.data.data
-      .map(m => ({ id: m.id, name: m.name, pricing: m.pricing }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-
-    res.json(models);
+    const models = await fetchModelsForProvider(provider);
+    modelListCache.set(provider, { expires: Date.now() + MODEL_LIST_TTL_MS, models });
+    res.json({ provider, models, cached: false });
   } catch (error) {
-    console.error('Error fetching OpenRouter models:', error.message);
-    res.status(500).json({ error: 'Failed to fetch models from OpenRouter' });
+    console.error(`Error fetching ${provider} models:`, error.message);
+    res.status(502).json({ error: error.message || `Failed to fetch models from ${provider}` });
   }
 });
 
@@ -2180,56 +2537,14 @@ Return ONLY valid JSON in this exact format:
 `;
 
     const providerName = db.settings?.aiProvider || 'gemini';
-    const modelName = db.settings?.aiModel || null;
-    let rawText = '';
-    
+
     aiOrganizeState.progress = 50;
 
-    if (providerName === 'gemini') {
-      const { GoogleGenAI } = require('@google/genai');
-      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
-      const geminiModel = (modelName && modelName.includes('gemini')) ? modelName : 'gemini-2.5-flash';
-      const response = await ai.models.generateContent({ model: geminiModel, contents: prompt });
-      rawText = response.text.trim();
-    } else if (providerName === 'openai') {
-      const OpenAI = require('openai');
-      const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-      const openAIModel = (modelName && (modelName.includes('gpt') || modelName.includes('o1'))) ? modelName : 'gpt-4o-mini';
-      const response = await client.chat.completions.create({
-        model: openAIModel,
-        messages: [{ role: 'user', content: prompt }],
-        response_format: { type: 'json_object' }
-      });
-      rawText = response.choices[0].message.content.trim();
-    } else if (providerName === 'anthropic') {
-      const Anthropic = require('@anthropic-ai/sdk');
-      const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-      const anthropicModel = (modelName && modelName.includes('claude')) ? modelName : 'claude-3-5-haiku-20241022';
-      const response = await client.messages.create({
-        model: anthropicModel,
-        max_tokens: 8000,
-        messages: [{ role: 'user', content: prompt }]
-      });
-      rawText = response.content[0].text.trim();
-    } else if (providerName === 'openrouter') {
-      const apiKey = process.env.OPENROUTER_API_KEY;
-      if (!apiKey) throw new Error('OpenRouter API key not configured');
-      const openRouterModel = modelName || 'google/gemini-2.0-flash-lite-preview-02-05:free';
-      const response = await axios.post('https://openrouter.ai/api/v1/chat/completions', 
-        { model: openRouterModel, messages: [{ role: 'user', content: prompt }] },
-        { headers: { 'Authorization': `Bearer ${apiKey}`, 'HTTP-Referer': 'https://starwise.app', 'X-Title': 'StarWise' }, timeout: 120000 }
-      );
-      
-      const content = response.data?.choices?.[0]?.message?.content;
-      if (content == null) {
-        console.error('[AI Organize] OpenRouter returned no content. Full response:', JSON.stringify(response.data));
-        throw new Error('OpenRouter API returned an empty response. The model may have blocked the request or failed.');
-      }
-      
-      rawText = content.trim();
-    } else {
-      throw new Error(`Unknown AI provider: ${providerName}`);
-    }
+    // Same provider pipeline as tagging: the model comes from the
+    // per-provider map, and nvidia/opencode work here too (they used to
+    // throw "Unknown AI provider").
+    const aiProvider = createAIProvider(providerName, resolveModel(providerName));
+    const rawText = await aiProvider.complete(prompt, { json: true, maxTokens: 8000 });
 
     aiOrganizeState.progress = 90;
     aiOrganizeState.message = 'Processing AI response...';
@@ -2252,20 +2567,24 @@ Return ONLY valid JSON in this exact format:
     console.error('[AI Organize Background] Error:', errorMsg);
     
     // Detailed HTTP error logging and custom user messages
-    if (error.response) {
-      console.error(`[AI Organize Background] HTTP Status: ${error.response.status}`);
-      console.error(`[AI Organize Background] HTTP Data:`, JSON.stringify(error.response.data));
-      
-      if (error.response.status === 429) {
+    // (SDK errors expose .status; axios errors expose .response.status)
+    const httpStatus = error.response?.status || error.status;
+    if (httpStatus) {
+      console.error(`[AI Organize Background] HTTP Status: ${httpStatus}`);
+      if (error.response) {
+        console.error(`[AI Organize Background] HTTP Data:`, JSON.stringify(error.response.data));
+      }
+
+      if (httpStatus === 429) {
         errorMsg = 'Rate limit exceeded. Please wait a moment and try again, or switch AI models.';
-      } else if (error.response.status === 402) {
+      } else if (httpStatus === 402) {
         errorMsg = 'Insufficient AI provider credits. Please top up your account or switch AI models.';
-      } else if (error.response.status === 403) {
+      } else if (httpStatus === 403) {
         errorMsg = 'Access denied by AI provider. Please check your API key.';
       } else {
-        errorMsg = `AI Provider returned HTTP ${error.response.status}: ${errorMsg}`;
+        errorMsg = `AI Provider returned HTTP ${httpStatus}: ${errorMsg}`;
       }
-    } else if (errorMsg.includes('socket hang up') || errorMsg.includes('timeout')) {
+    } else if (errorMsg.includes('socket hang up') || errorMsg.includes('timeout') || errorMsg.includes('timed out')) {
       errorMsg = 'AI Provider timed out or dropped the connection. Try analyzing fewer repositories or switching AI models.';
     }
     

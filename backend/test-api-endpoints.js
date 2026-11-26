@@ -1,0 +1,288 @@
+/**
+ * AI provider API test suite (schema v1.4.0)
+ *
+ * Boots the real backend on a test port with an authentication shim, then
+ * verifies:
+ *   1. GET  /api/ai/providers            - 6 providers, kinds, defaults, config flags
+ *   2. GET  /api/ai/models?provider=X    - real model lists for every provider
+ *   3. POST /api/ai/provider             - per-provider model map round-trip
+ *   4. POST /api/repos/:id/suggest-tags  - real E2E runs: opencode CLI tagging
+ *      (incl. shell-metacharacter injection checks: &, ", emoji, CJK)
+ *   5. POST /api/repos/:id/suggest-tags  - one gemini run (schema + JSON parse path)
+ *   6. original settings restored afterwards
+ *
+ * Auth shim: express-session is replaced in require.cache with a middleware
+ * that sets req.user. passport.initialize() defines isAuthenticated() to
+ * check req.user, so every ensureAuth route passes. Production code is
+ * untouched; OAuth/session flows are not exercised.
+ *
+ * Uses the real backend/db.json: it migrates 1.3.0 → 1.4.0 on boot, and a
+ * pre-migration backup is written by runDatabaseMigrations() (plus the
+ * manual db.json.backup-pre-1.4.0.json kept from setup).
+ *
+ * Run with:  node test-api-endpoints.js
+ * Exits 0 on success, 1 on failure.
+ */
+process.env.PORT = process.env.TEST_PORT || '4100';
+
+const Module = require('module');
+const fs = require('fs');
+const path = require('path');
+
+// --- Authentication shim (see header) ---
+const sessionPath = require.resolve('express-session');
+const fakeSession = new Module(sessionPath, null);
+fakeSession.filename = sessionPath;
+fakeSession.loaded = true;
+fakeSession.exports = function fakeExpressSession() {
+  return (req, res, next) => {
+    req.user = { displayName: 'api-test', accessToken: 'test-token' };
+    req.session = { destroy: (cb) => cb && cb() };
+    next();
+  };
+};
+require.cache[sessionPath] = fakeSession;
+
+const BASE = `http://127.0.0.1:${process.env.PORT}`;
+const DB_PATH = path.join(__dirname, 'db.json');
+
+let failures = 0;
+function check(label, condition, detail = '') {
+  if (condition) {
+    console.log(`  ✅ ${label}`);
+  } else {
+    failures++;
+    console.error(`  ❌ ${label}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+
+async function get(p, timeoutMs = 60000) {
+  const res = await fetch(BASE + p, { signal: AbortSignal.timeout(timeoutMs) });
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* non-JSON body */ }
+  return { status: res.status, data };
+}
+
+async function post(p, body, timeoutMs = 60000) {
+  const res = await fetch(BASE + p, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* non-JSON body */ }
+  return { status: res.status, data };
+}
+
+async function waitForServer() {
+  for (let i = 0; i < 80; i++) {
+    try {
+      const r = await get('/api/app-version', 2000);
+      if (r.status === 200) return;
+    } catch (e) { /* not up yet */ }
+    await new Promise(r => setTimeout(r, 500));
+  }
+  throw new Error('server did not start within 40s');
+}
+
+function readDisk() {
+  return JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
+}
+
+// Which env key gates each API provider (empty value = provider not configured)
+const KEY_FOR = {
+  gemini: 'API_KEY',
+  openai: 'OPENAI_API_KEY',
+  anthropic: 'ANTHROPIC_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+  nvidia: 'NVIDIA_API_KEY'
+};
+function envValue(name) {
+  const text = fs.readFileSync(path.join(__dirname, '.env'), 'utf8');
+  // [ \t]* (not \s*) so the pattern can never cross into the next line
+  const m = text.match(new RegExp(`^[ \\t]*${name}[ \\t]*=[ \\t]*(.*)$`, 'm'));
+  return m ? m[1].trim() : '';
+}
+
+// Boot the backend (listens on the test port, runs pending migrations)
+require('./index.js');
+
+(async () => {
+  console.log(`\n🧪 StarWise AI provider API tests (port ${process.env.PORT})\n`);
+
+  await waitForServer();
+
+  const onDisk = readDisk();
+  const initial = {
+    provider: onDisk.settings?.aiProvider || 'gemini',
+    aiModels: { ...(onDisk.settings?.aiModels || {}) },
+    aiModel: onDisk.settings?.aiModel ?? null,
+    dbVersion: onDisk.dbVersion
+  };
+  console.log(`Baseline: dbVersion=${initial.dbVersion} provider=${initial.provider} aiModels=${JSON.stringify(initial.aiModels)}`);
+  check('db migrated to 1.4.0 on boot', initial.dbVersion === '1.4.0', `got ${initial.dbVersion}`);
+
+  // --- Test 1: providers endpoint ---
+  console.log('\nTest 1: GET /api/ai/providers');
+  {
+    const { status, data } = await get('/api/ai/providers');
+    check('HTTP 200', status === 200, `got ${status}`);
+    const names = (data.providers || []).map(p => p.name);
+    check('6 providers listed', names.length === 6, JSON.stringify(names));
+    check('opencode provider present', names.includes('opencode'));
+    const opencode = (data.providers || []).find(p => p.name === 'opencode');
+    check('opencode is kind:cli', opencode?.kind === 'cli', JSON.stringify(opencode));
+    check('opencode detected as installed', opencode?.configured === true);
+    const apis = (data.providers || []).filter(p => p.kind === 'api');
+    check('other 5 are kind:api', apis.length === 5, JSON.stringify(apis.map(p => `${p.name}:${p.kind}`)));
+    check('configured flags match .env key presence',
+      apis.every(p => p.configured === !!envValue(KEY_FOR[p.name])),
+      JSON.stringify(apis.map(p => `${p.name}:${p.configured}(want ${!!envValue(KEY_FOR[p.name])})`)));
+    check('defaults map has all 6 entries',
+      data.defaults && Object.keys(data.defaults).length === 6, JSON.stringify(data.defaults));
+    check('currentModels is an object',
+      data.currentModels && typeof data.currentModels === 'object', JSON.stringify(data.currentModels));
+    check('currentProvider is a known provider', names.includes(data.currentProvider), String(data.currentProvider));
+  }
+
+  // --- Test 2: model lists for every provider ---
+  console.log('\nTest 2: GET /api/ai/models per provider');
+  const modelChecks = {
+    gemini: m => m.length > 5 && m.every(x => x.id.startsWith('gemini-')),
+    openai: m => m.length > 10 && m.every(x => typeof x.id === 'string'),
+    anthropic: m => m.length > 0 && m.every(x => typeof x.id === 'string' && x.name),
+    openrouter: m => m.length > 50 && m.every(x => typeof x.id === 'string' && x.name),
+    nvidia: m => m.length > 5 && m.every(x => typeof x.id === 'string'),
+    opencode: m => m.length > 50 && m.every(x => x.id.includes('/'))
+  };
+  for (const provider of Object.keys(modelChecks)) {
+    // opencode needs no key - it is gated on CLI detection instead
+    const configured = provider === 'opencode' ? true : !!envValue(KEY_FOR[provider]);
+    const { status, data } = await get(`/api/ai/models?provider=${provider}`, 60000);
+    const models = (data && data.models) || [];
+    if (configured) {
+      check(`${provider}: HTTP 200, ${models.length} models`,
+        status === 200 && modelChecks[provider](models),
+        `status=${status} err=${(data && data.error) || ''}`);
+    } else {
+      // No key: the endpoint must fail with a clear, actionable message
+      check(`${provider}: clear 502 "not configured" error (no key in .env)`,
+        status === 502 && /not configured/i.test((data && data.error) || ''),
+        `status=${status} err=${(data && data.error) || ''}`);
+    }
+  }
+  {
+    const { status } = await get('/api/ai/models?provider=bogus');
+    check('unknown provider rejected with 400', status === 400, `got ${status}`);
+  }
+  {
+    const { data } = await get('/api/ai/models?provider=opencode');
+    check('repeat request served from 30-min cache', data && data.cached === true, JSON.stringify(data && data.cached));
+  }
+
+  // --- Test 3: per-provider model map round-trip ---
+  console.log('\nTest 3: POST /api/ai/provider (model map round-trip)');
+  const TEST_OPENCODE_MODEL = 'nvidia/minimaxai/minimax-m3.1-flash';
+  const testModels = { ...initial.aiModels, opencode: TEST_OPENCODE_MODEL, gemini: 'gemini-2.5-flash' };
+  {
+    const { status, data } = await post('/api/ai/provider', {
+      provider: 'opencode',
+      model: TEST_OPENCODE_MODEL,
+      models: testModels
+    });
+    check('save accepted', status === 200 && data && data.success === true, JSON.stringify(data));
+
+    const { data: p1 } = await get('/api/ai/providers');
+    check('currentProvider switched to opencode', p1.currentProvider === 'opencode', p1.currentProvider);
+    check('currentModels.opencode persisted',
+      p1.currentModels && p1.currentModels.opencode === TEST_OPENCODE_MODEL,
+      JSON.stringify(p1.currentModels));
+    check('currentModel resolves for opencode', p1.currentModel === TEST_OPENCODE_MODEL, String(p1.currentModel));
+
+    const disk = readDisk();
+    check('aiModels written to db.json',
+      disk.settings && disk.settings.aiModels && disk.settings.aiModels.opencode === TEST_OPENCODE_MODEL,
+      JSON.stringify(disk.settings && disk.settings.aiModels));
+    check('legacy aiModel kept in sync', (disk.settings && disk.settings.aiModel) === TEST_OPENCODE_MODEL,
+      String(disk.settings && disk.settings.aiModel));
+  }
+
+  // --- Test 4: real E2E tagging through the opencode CLI ---
+  console.log('\nTest 4: E2E suggest-tags via opencode CLI (incl. injection cases)');
+  const tagCases = [
+    { id: 1162410458, name: 'Thysrael/Horizon', why: '& + emoji + CJK in description' },
+    { id: 1016146514, name: 'breschio/drawbridge', why: 'double quote in description' }
+  ];
+  for (const c of tagCases) {
+    const started = Date.now();
+    const { status, data } = await post(`/api/repos/${c.id}/suggest-tags`, {}, 150000);
+    const secs = ((Date.now() - started) / 1000).toFixed(1);
+    const tags = data && data.aiTags;
+    check(`${c.name} [${c.why}]: HTTP 200 in ${secs}s`, status === 200,
+      `status=${status} body=${JSON.stringify(data).slice(0, 300)}`);
+    check(`${c.name}: aiTagsGenerated=true`, !!(data && data.aiTagsGenerated === true));
+    check(`${c.name}: 1-8 string tags`,
+      Array.isArray(tags) && tags.length >= 1 && tags.length <= 8 && tags.every(t => typeof t === 'string'),
+      JSON.stringify(tags));
+    check(`${c.name}: no "tagging-error" fallback`,
+      Array.isArray(tags) && !tags.includes('tagging-error'), JSON.stringify(tags));
+    if (Array.isArray(tags)) console.log(`    → ${tags.join(', ')}`);
+  }
+
+  // --- Test 5: gemini path (response schema + tolerant JSON parse) ---
+  console.log('\nTest 5: E2E suggest-tags via gemini (default-model fallback path)');
+  {
+    // gemini: null in the map -> resolveModel() falls back to PROVIDER_DEFAULTS
+    await post('/api/ai/provider', {
+      provider: 'gemini',
+      model: null,
+      models: { ...testModels, gemini: null }
+    });
+    const started = Date.now();
+    const { status, data } = await post('/api/repos/332880689/suggest-tags', {}, 90000);
+    const secs = ((Date.now() - started) / 1000).toFixed(1);
+    const tags = data && data.aiTags;
+    check(`coolify: HTTP 200 in ${secs}s`, status === 200,
+      `status=${status} body=${JSON.stringify(data).slice(0, 300)}`);
+    check('coolify: aiTagsGenerated=true', !!(data && data.aiTagsGenerated === true));
+    check('coolify: 1-8 string tags',
+      Array.isArray(tags) && tags.length >= 1 && tags.length <= 8 && tags.every(t => typeof t === 'string'),
+      JSON.stringify(tags));
+    if (Array.isArray(tags)) console.log(`    → ${tags.join(', ')}`);
+  }
+
+  // --- Test 6: restore original settings ---
+  console.log('\nTest 6: restore original settings');
+  {
+    const restoreModels = { ...initial.aiModels };
+    [...Object.keys(testModels), 'gemini'].forEach(k => {
+      if (!(k in initial.aiModels)) restoreModels[k] = null;
+    });
+    const { status } = await post('/api/ai/provider', {
+      provider: initial.provider,
+      model: initial.aiModel,
+      models: restoreModels
+    });
+    check('restore accepted', status === 200, `got ${status}`);
+
+    const disk = readDisk();
+    const s = disk.settings || {};
+    check('provider restored', s.aiProvider === initial.provider, String(s.aiProvider));
+    check('legacy aiModel restored', (s.aiModel ?? null) === initial.aiModel, String(s.aiModel));
+    const strays = Object.entries(s.aiModels || {})
+      .filter(([k, v]) => v !== null && v !== undefined && !(k in initial.aiModels));
+    check('no stray model entries left behind', strays.length === 0, JSON.stringify(strays));
+    const lost = Object.keys(initial.aiModels).filter(k => s.aiModels && s.aiModels[k] !== initial.aiModels[k]);
+    check('original model selections preserved', lost.length === 0, JSON.stringify(lost));
+  }
+
+  console.log(`\n${failures === 0 ? '🎉 All tests passed!' : `💥 ${failures} test(s) failed.`}\n`);
+  // Let any in-flight saveDb() writes flush before the process dies
+  await new Promise(r => setTimeout(r, 1000));
+  process.exit(failures === 0 ? 0 : 1);
+})().catch(async error => {
+  console.error('\n💥 Test suite crashed:', error);
+  await new Promise(r => setTimeout(r, 1000));
+  process.exit(1);
+});

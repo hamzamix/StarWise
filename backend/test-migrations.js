@@ -73,7 +73,7 @@ async function runAgainst(db, name) {
 
   // --- Test 2: intermediate versions upgrade correctly ---
   console.log('\nTest 2: stepwise version paths');
-  for (const start of ['1.0.0', '1.1.0', '1.1.9', '1.2.0']) {
+  for (const start of ['1.0.0', '1.1.0', '1.1.9', '1.2.0', '1.3.0']) {
     const { saved } = await runAgainst(makeDb(start), `from-${start.replace(/\./g, '_')}`);
     check(`v${start} → v${TARGET}`, saved.dbVersion === TARGET, `got ${saved.dbVersion}`);
   }
@@ -88,13 +88,13 @@ async function runAgainst(db, name) {
     check('dbVersion untouched', saved.dbVersion === TARGET);
   }
 
-  // --- Test 4: database newer than target (e.g. a future 1.4.0) is safe ---
+  // --- Test 4: database newer than target (e.g. a future 1.5.0) is safe ---
   console.log('\nTest 4: database newer than migration target');
   {
-    const db = makeDb('1.4.0');
+    const db = makeDb('1.5.0');
     const { migrator, saved } = await runAgainst(db, 'newer');
     check('needsMigration() is false for newer db', migrator.needsMigration() === false);
-    check('dbVersion NOT downgraded', saved.dbVersion === '1.4.0', `got ${saved.dbVersion}`);
+    check('dbVersion NOT downgraded', saved.dbVersion === '1.5.0', `got ${saved.dbVersion}`);
   }
 
   // --- Test 5: the real db.json migrates cleanly (on a copy - original untouched) ---
@@ -120,6 +120,37 @@ async function runAgainst(db, name) {
     } else {
       console.log('  ⏭️  db.json not present, skipped');
     }
+  }
+
+  // --- Test 6: 1.3.0 → 1.4.0 seeds the per-provider model map ---
+  console.log('\nTest 6: per-provider model map (v1.3.0 → v1.4.0)');
+  {
+    const db = makeDb('1.3.0');
+    db.settings = {
+      aiProvider: 'nvidia',
+      aiModel: 'meta/llama-3.3-70b-instruct',
+      aiModels: { gemini: 'gemini-2.0-flash' }
+    };
+    const { saved } = await runAgainst(db, 'model-map');
+    check('reached target version', saved.dbVersion === TARGET, `got ${saved.dbVersion}`);
+    check('legacy model seeded for the active provider',
+      saved.settings.aiModels && saved.settings.aiModels.nvidia === 'meta/llama-3.3-70b-instruct',
+      JSON.stringify(saved.settings.aiModels));
+    check('existing provider entry preserved',
+      saved.settings.aiModels.gemini === 'gemini-2.0-flash');
+    check('legacy aiModel field kept for downgrade compat',
+      saved.settings.aiModel === 'meta/llama-3.3-70b-instruct');
+  }
+
+  // --- Test 7: 1.3.0 database without a legacy model gets an empty map ---
+  console.log('\nTest 7: empty model map when no legacy selection exists');
+  {
+    const db = makeDb('1.3.0');
+    const { saved } = await runAgainst(db, 'model-map-empty');
+    check('aiModels is an object', saved.settings.aiModels && typeof saved.settings.aiModels === 'object',
+      JSON.stringify(saved.settings.aiModels));
+    check('map stays empty (legacy aiModel was null)',
+      saved.settings.aiModels && Object.keys(saved.settings.aiModels).length === 0);
   }
 
   // Cleanup

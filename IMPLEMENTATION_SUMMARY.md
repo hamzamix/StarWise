@@ -15,7 +15,7 @@ A production-ready database migration system that automatically upgrades your `d
 
 2. **`backend/test-migrations.js`** (190+ lines)
    - Test suite to validate migrations work
-   - Tests v0.x → v1.1 upgrade path
+   - Tests every upgrade path through v1.4.0
    - Verifies idempotency (safe to run multiple times)
    - Checks backup creation
 
@@ -24,6 +24,11 @@ A production-ready database migration system that automatically upgrades your `d
    - Safe update procedures
    - Troubleshooting guide
    - How to add future migrations
+
+4. **`backend/test-api-endpoints.js`**
+   - Boots the real backend with an auth shim and exercises the AI provider API
+   - Verifies model listings for every provider and the model-map round-trip
+   - Real E2E tagging runs through the opencode CLI (incl. injection cases)
 
 ### Modified Files
 1. **`backend/index.js`**
@@ -51,6 +56,12 @@ A production-ready database migration system that automatically upgrades your `d
 ### v1.0 → v1.1
 - Ensures all lists have required fields
 - Validates list structure consistency
+
+### v1.1.x → v1.4.0
+- v1.1.9: guarantees the `backup` field on every repo
+- v1.2.0: completes the backup field structure
+- v1.3.0: unstar history normalization + UI settings defaults
+- v1.4.0: per-provider model map (`settings.aiModels`), seeding the legacy `aiModel`
 
 ### Future
 - Add new migrations by creating methods in `DatabaseMigrations` class
@@ -204,17 +215,17 @@ To add a new schema change in the future:
 
 2. **Add to migration sequence** in `runMigrations()`:
    ```javascript
-   // v1.3.0 → v1.4.0 (your change description)
-   if (current.major === 1 && current.minor === 3 && current.patch === 0) {
-     this.migrateV1_3_0ToV1_4_0();
-     current = { major: 1, minor: 4, patch: 0, toString: () => '1.4.0' };
+   // v1.4.0 → v1.5.0 (your change description)
+   if (current.major === 1 && current.minor === 4 && current.patch === 0) {
+     this.migrateV1_4_0ToV1_5_0();
+     current = { major: 1, minor: 5, patch: 0, toString: () => '1.5.0' };
    }
    ```
 
 3. **Update target version** in `getTargetVersion()`:
    ```javascript
    getTargetVersion() {
-     return '1.4.0';
+     return '1.5.0';
    }
    ```
 

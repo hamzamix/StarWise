@@ -27,7 +27,7 @@ class DatabaseMigrations {
    * migration is added (see MIGRATION_GUIDE.md).
    */
   getTargetVersion() {
-    return '1.3.0';
+    return '1.4.0';
   }
 
   /**
@@ -291,6 +291,45 @@ class DatabaseMigrations {
   }
 
   /**
+   * Migration v1.3.0 → v1.4.0: per-provider model selection
+   * settings.aiModels = { [provider]: model } replaces the single
+   * settings.aiModel field. The legacy value is seeded into the map for
+   * the provider the user had selected, so their choice carries over.
+   * Entries already present in the map are never overwritten.
+   */
+  migrateV1_3_0ToV1_4_0() {
+    console.log('🔄 Running migration: v1.3.0 → v1.4.0 (Per-provider model map)');
+
+    let updated = 0;
+
+    if (!this.db.settings || typeof this.db.settings !== 'object') {
+      this.db.settings = {};
+      updated++;
+    }
+
+    // 1. Guarantee the per-provider map exists
+    if (!this.db.settings.aiModels || typeof this.db.settings.aiModels !== 'object' || Array.isArray(this.db.settings.aiModels)) {
+      this.db.settings.aiModels = {};
+      updated++;
+    }
+
+    // 2. Seed the legacy single model into the map for the active provider,
+    //    but only when that provider has no explicit selection yet
+    const legacyProvider = this.db.settings.aiProvider || 'gemini';
+    const legacyModel = this.db.settings.aiModel;
+    if (legacyModel && !this.db.settings.aiModels[legacyProvider]) {
+      this.db.settings.aiModels[legacyProvider] = legacyModel;
+      updated++;
+    }
+
+    // 3. aiModel stays in the DB (write-only, kept in sync by the API) so
+    //    downgrades do not break; nothing new is written here.
+
+    console.log(`✅ Migration v1.3.0 → v1.4.0 complete: ${updated} changes applied`);
+    return updated > 0;
+  }
+
+  /**
    * Run all pending migrations
    */
   async runMigrations() {
@@ -351,6 +390,12 @@ class DatabaseMigrations {
       if (current.major === 1 && current.minor === 2 && current.patch === 0) {
         this.migrateV1_2_0ToV1_3_0();
         current = { major: 1, minor: 3, patch: 0, toString: () => '1.3.0' };
+      }
+
+      // v1.3.0 → v1.4.0 (per-provider model map)
+      if (current.major === 1 && current.minor === 3 && current.patch === 0) {
+        this.migrateV1_3_0ToV1_4_0();
+        current = { major: 1, minor: 4, patch: 0, toString: () => '1.4.0' };
       }
 
       // Update version in db

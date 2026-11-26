@@ -14,10 +14,12 @@ StarWise now has an automatic database migration system that safely handles sche
 
 ## Versions
 
-### v1.1.0 (Current)
+### v1.4.0 (Current)
 - **Added**: `backup` field to all repos (status, lastBackup, backupCount, etc.)
 - **Added**: `dbVersion` field to track schema evolution
 - **Ensures**: All lists have proper structure
+- **Added** (v1.3.0): unstar history normalization + UI settings defaults
+- **Added** (v1.4.0): per-provider model map (`settings.aiModels = { [provider]: model }`)
 
 ### v0.x (Old Production Version)
 - No backup field
@@ -124,17 +126,17 @@ When adding new schema changes:
 
 2. **Add to the migration sequence** in `runMigrations()`:
    ```javascript
-   // v1.3.0 → v1.4.0 (your change description)
-   if (current.major === 1 && current.minor === 3 && current.patch === 0) {
-     this.migrateV1_3_0ToV1_4_0();
-     current = { major: 1, minor: 4, patch: 0, toString: () => '1.4.0' };
+   // v1.4.0 → v1.5.0 (your change description)
+   if (current.major === 1 && current.minor === 4 && current.patch === 0) {
+     this.migrateV1_4_0ToV1_5_0();
+     current = { major: 1, minor: 5, patch: 0, toString: () => '1.5.0' };
    }
    ```
 
 3. **Update the target version** in `getTargetVersion()`:
    ```javascript
    getTargetVersion() {
-     return '1.4.0';
+     return '1.5.0';
    }
    ```
 
