@@ -322,6 +322,51 @@ require('./index.js');
     }
   }
 
+  // --- Test 7: AI chat - conversational repo finder ---
+  console.log('\nTest 7: AI chat (retrieval + provider + fallback)');
+  {
+    // Deterministic retrieval
+    const search = await get('/api/chat/search?q=glances&limit=10');
+    check('search finds the monitoring tool',
+      (search.data?.results || []).some(r => r.full_name === 'nicolargo/glances'),
+      JSON.stringify((search.data?.results || []).map(r => r.full_name).slice(0, 5)));
+
+    // One real chat turn - a model answer or the graceful fallback both pass
+    const t0 = Date.now();
+    const chat = await post('/api/chat', { message: 'Find the system monitoring tool called glances in my collection' }, 240000);
+    const secs = ((Date.now() - t0) / 1000).toFixed(1);
+    const convId = chat.data?.conversationId;
+    check(`chat turn answered in ${secs}s`,
+      chat.status === 200 && typeof chat.data?.reply === 'string' && chat.data.reply.length > 0,
+      `status=${chat.status} body=${JSON.stringify(chat.data).slice(0, 200)}`);
+    const chatRepos = chat.data?.repos || [];
+    check('chat references the right repo (or names it in the reply)',
+      chatRepos.some(r => r.full_name === 'nicolargo/glances') || /glances/i.test(chat.data?.reply || ''),
+      JSON.stringify(chatRepos.map(r => r.full_name)));
+    check('chat returns a conversation id', typeof convId === 'string' && convId.length > 0);
+
+    // No-match turn in the same conversation (exercises history too)
+    const empty = await post('/api/chat', { message: 'zzzqqqxyz totally-nonexistent-widget-thing', conversationId: convId }, 240000);
+    check('no-match turn still gets a helpful reply',
+      empty.status === 200 && (empty.data?.reply || '').length > 0, `status=${empty.status}`);
+
+    // History persistence
+    const convs = await get('/api/chat/conversations');
+    check('conversation listed with 4 messages',
+      (convs.data || []).some(c => c.id === convId && c.message_count === 4),
+      JSON.stringify((convs.data || []).map(c => ({ id: c.id, n: c.message_count }))));
+    const full = await get(`/api/chat/conversations/${convId}`);
+    const msgs = full.data?.messages || [];
+    check('history round-trips with roles',
+      msgs.length === 4 && msgs[0].role === 'user' && msgs[1].role === 'assistant');
+
+    // Cleanup (also exercises delete)
+    const d = await fetch(`${BASE}/api/chat/conversations/${convId}`, { method: 'DELETE' });
+    check('conversation deleted (cleanup)', d.status === 200);
+    const after = await get('/api/chat/conversations');
+    check('conversation gone after delete', !(after.data || []).some(c => c.id === convId));
+  }
+
   // --- Test 6: restore original settings ---
   console.log('\nTest 6: restore original settings');
   {

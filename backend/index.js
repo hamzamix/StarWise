@@ -2574,6 +2574,158 @@ app.get('/api/ai/models', ensureAuth, async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// AI chat: conversational repository finder ---------------------------------
+// Retrieval (FTS5) narrows the collection to candidates; the configured
+// provider picks and explains. If the model cannot produce a structured
+// answer, the raw candidates are shown instead - never a dead end.
+// ---------------------------------------------------------------------------
+
+function buildChatPrompt(message, history, candidates, listNames) {
+  const historyText = history.length
+    ? history.map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`).join('\n')
+    : '(none)';
+  const candidatesText = candidates.length
+    ? candidates.map(c =>
+      `- id=${c.id} | ${c.full_name} | ${c.language || '?'} | tags: ${c.tags.slice(0, 12).join(', ') || 'none'} | lists: ${c.list_names.join(', ') || 'none'}\n  ${String(c.description || '').slice(0, 160)}`).join('\n')
+    : '(no candidates matched the search)';
+
+  return `You are StarWise's repository finder assistant. The user manages a collection of starred GitHub repositories with AI-generated tags and lists. Help them find repositories and answer questions about their collection.
+
+Rules:
+- Recommend ONLY repositories from the CANDIDATES list below (each has a numeric id). Never invent repositories or ids.
+- The user often refers to things indirectly ("the voxel one", "the second one", "that monitoring tool") - use the conversation history and the candidates' fields to figure it out.
+- If nothing matches, say so honestly and suggest what to search for instead (a language, a tag, topic words).
+- Mention the repository names in your reply text.
+- If the CANDIDATES contain an obvious match for what the user means, you MUST include its id in repo_ids.
+- You can also answer questions about the user's lists and collection using the provided data.
+- Reply in the same language the user writes in. Keep the reply short and useful.
+
+USER'S LISTS:
+${listNames.join(', ') || '(none)'}
+
+RECENT CONVERSATION:
+${historyText}
+
+CANDIDATES (id | name | language | tags | lists | description):
+${candidatesText}
+
+Return ONLY a JSON object, no other text:
+{"reply": "your answer as markdown", "repo_ids": [ids of the repositories you recommend, best first]}`;
+}
+
+// Tolerant parser for the chat answer (fences + prose around the JSON)
+function parseChatResponse(rawText) {
+  let jsonText = (rawText || '').trim();
+  if (!jsonText) throw new Error('empty response');
+  if (jsonText.includes('```')) {
+    jsonText = jsonText.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+  }
+  const match = jsonText.match(/\{[\s\S]*\}/);
+  const result = JSON.parse(match ? match[0] : jsonText);
+  const reply = String(result.reply ?? result.answer ?? '').trim();
+  const rawIds = result.repo_ids ?? result.repoIds ?? result.repos ?? [];
+  const repoIds = (Array.isArray(rawIds) ? rawIds : [])
+    .map(id => Number(id))
+    .filter(id => Number.isFinite(id));
+  if (!reply && !repoIds.length) throw new Error('no reply or repo ids in model answer');
+  return { reply, repoIds };
+}
+
+// Raw ranked search (also useful standalone / for future UI search upgrades)
+app.get('/api/chat/search', ensureAuth, (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const limit = Math.min(parseInt(req.query.limit, 10) || 20, 50);
+  res.json({ results: q ? store.searchRepos(q, limit) : [] });
+});
+
+// One chat turn: retrieval -> configured provider -> structured answer
+app.post('/api/chat', ensureAuth, async (req, res) => {
+  const body = req.body || {};
+  const text = String(body.message || '').trim();
+  if (!text) return res.status(400).json({ error: 'message is required' });
+
+  const conversationId = String(body.conversationId || '')
+    || `conv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const isNew = !body.conversationId;
+
+  try {
+    if (isNew) store.createConversation(conversationId, text.slice(0, 80));
+    store.addMessage(conversationId, 'user', text, null);
+
+    // Last 12 earlier turns of context for follow-ups
+    const history = store.getMessages(conversationId).slice(0, -1).slice(-12);
+
+    const candidates = store.searchRepos(text, 20);
+    const listNames = (db.lists || []).map(l => l.name).filter(Boolean);
+
+    const providerName = db.settings?.aiProvider || process.env.DEFAULT_AI_PROVIDER || 'gemini';
+    const provider = createAIProvider(providerName, resolveModel(providerName));
+
+    let reply = '';
+    let repoIds = [];
+    let modelError = null;
+    try {
+      const raw = await provider.complete(buildChatPrompt(text, history, candidates, listNames), {
+        json: true,
+        maxTokens: 2000
+      });
+      const parsed = parseChatResponse(raw);
+      reply = parsed.reply;
+      // Only accept ids that exist in the collection
+      repoIds = parsed.repoIds.filter(id => db.starredRepos.some(r => r.id === id));
+    } catch (error) {
+      modelError = error;
+      console.error(`Chat model call failed (${providerName}):`, error.message || error);
+    }
+
+    // Graceful fallback: retrieval results stay useful even when the model
+    // cannot produce a structured answer (small local models, quotas, ...)
+    let fallbackUsed = false;
+    if (!reply && !repoIds.length) {
+      fallbackUsed = true;
+      const top = candidates.slice(0, 5);
+      reply = top.length
+        ? `I could not get a proper answer from the model (${modelError ? (modelError.message || 'unknown error') : 'no reply'}), but here are the closest matches from your collection:\n${top.map(c => `- **${c.full_name}** - ${c.description || c.language || ''}`).join('\n')}`
+        : `I found nothing matching that in your ${db.starredRepos.length} repositories. Try different words - a language, a tag, a topic, or part of the name.`;
+      repoIds = top.map(c => c.id);
+    }
+
+    // If the model named no valid repos but retrieval found candidates,
+    // surface the strongest ones so the turn stays useful.
+    if (!repoIds.length && candidates.length) {
+      repoIds = candidates.slice(0, 3).map(c => c.id);
+    }
+
+    store.addMessage(conversationId, 'assistant', reply, repoIds);
+    const repos = repoIds.map(id => db.starredRepos.find(r => r.id === id)).filter(Boolean);
+    res.json({ conversationId, reply, repos, fallbackUsed });
+  } catch (error) {
+    console.error('Chat error:', error);
+    res.status(500).json({ error: `Chat failed: ${error.message}` });
+  }
+});
+
+// Conversation history
+app.get('/api/chat/conversations', ensureAuth, (req, res) => {
+  res.json(store.listConversations());
+});
+
+app.get('/api/chat/conversations/:id', ensureAuth, (req, res) => {
+  const messages = store.getMessages(String(req.params.id));
+  // Enrich assistant messages with their repo objects for rendering
+  const out = messages.map(m => ({
+    ...m,
+    repos: (m.repoIds || []).map(id => db.starredRepos.find(r => r.id === id)).filter(Boolean)
+  }));
+  res.json({ messages: out });
+});
+
+app.delete('/api/chat/conversations/:id', ensureAuth, (req, res) => {
+  store.deleteConversation(String(req.params.id));
+  res.json({ success: true });
+});
+
 
 
 

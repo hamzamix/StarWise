@@ -203,6 +203,72 @@ function makeState() {
     check('legacy JSON counts read', counts.repoCount === 2 && counts.listCount === 2, JSON.stringify(counts));
   }
 
+  // --- Test 7: conversational search (FTS index) ---
+  console.log('\nTest 7: search (FTS5 + substring fallback)');
+  {
+    const store = new SqliteStore(dbFile).open();
+    store.importAll(makeState()); // reset to the known fixture
+
+    let results = store.searchRepos('quoted');
+    check('description word finds the repo', results.length === 1 && results[0].id === 101,
+      JSON.stringify(results.map(r => r.id)));
+
+    results = store.searchRepos('Tools');
+    check('list names are searchable', results.some(r => r.id === 101), JSON.stringify(results.map(r => r.id)));
+
+    results = store.searchRepos('mine');
+    check('user tags are searchable', results.some(r => r.id === 202));
+
+    results = store.searchRepos('Python');
+    check('language is searchable', results.some(r => r.id === 101));
+
+    results = store.searchRepos('quot'); // partial word: FTS misses, LIKE catches
+    check('substring fallback finds partial words', results.some(r => r.id === 101),
+      JSON.stringify(results.map(r => r.id)));
+
+    check('no match returns empty', store.searchRepos('zzzqqqxyz').length === 0);
+
+    // The index follows diff saves
+    const state = store.loadAll();
+    state.starredRepos.find(r => r.id === 101).description = 'a voxel engine with lua scripting';
+    store.save(state);
+    check('description update is searchable', store.searchRepos('voxel').some(r => r.id === 101));
+    check('old description no longer matches', store.searchRepos('quoted').length === 0);
+
+    // Renaming a list refreshes its members' rows
+    const state2 = store.loadAll();
+    state2.lists.find(l => l.id === 'list-1').name = 'Workshop';
+    store.save(state2);
+    check('list rename is searchable', store.searchRepos('Workshop').some(r => r.id === 101));
+    check('old list name no longer matches', store.searchRepos('Tools').length === 0);
+
+    // Deletes remove the search row
+    const state3 = store.loadAll();
+    state3.starredRepos = state3.starredRepos.filter(r => r.id !== 202);
+    store.save(state3);
+    check('deleted repo leaves the index', store.searchRepos('mine').length === 0);
+    store.close();
+  }
+
+  // --- Test 8: chat conversations & messages ---
+  console.log('\nTest 8: chat storage');
+  {
+    const store = new SqliteStore(dbFile).open();
+    store.createConversation('conv-1', 'find the voxel repo');
+    store.addMessage('conv-1', 'user', 'where is the voxel repo?', null);
+    store.addMessage('conv-1', 'assistant', 'It is a/one.', [101]);
+    const msgs = store.getMessages('conv-1');
+    check('messages round-trip', msgs.length === 2 && msgs[0].role === 'user' && msgs[1].role === 'assistant');
+    check('repo ids preserved', JSON.stringify(msgs[1].repoIds) === '[101]', JSON.stringify(msgs[1].repoIds));
+    const convs = store.listConversations();
+    check('conversation listed with message count', convs.length === 1 && convs[0].message_count === 2,
+      JSON.stringify(convs));
+    store.deleteConversation('conv-1');
+    check('delete removes conversation and messages',
+      store.listConversations().length === 0 && store.getMessages('conv-1').length === 0);
+    store.close();
+  }
+
   fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3 });
   console.log(`\n${failures === 0 ? '🎉 All tests passed!' : `💥 ${failures} test(s) failed.`}\n`);
   process.exit(failures === 0 ? 0 : 1);

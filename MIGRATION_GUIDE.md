@@ -14,7 +14,15 @@ StarWise now has an automatic database migration system that safely handles sche
 
 ## Versions
 
-### v1.5.0 (Current)
+### v1.6.0 (Current)
+- **Added**: AI chat - a conversational repository finder (floating button +
+  drawer). FTS5 search index over names/descriptions/tags/list names plus the
+  configured AI provider answer questions like "which repo was the voxel
+  engine one?"; answers carry clickable repo cards. Persistent conversations.
+- **Added**: `repos_fts` (kept in sync by the diff-save) and the
+  `chat_conversations` / `chat_messages` tables (schema v1.6.0).
+
+### v1.5.0
 - **Changed**: the database is now SQLite (`backend/starwise.db`, schema v1.5.0)
   instead of a JSON file - see "SQLite Storage" below
 - **Kept**: the legacy `db.json` is imported automatically on first boot and

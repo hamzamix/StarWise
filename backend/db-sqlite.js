@@ -1,6 +1,6 @@
 'use strict';
 /**
- * SQLite persistence layer for StarWise (schema v1.5.0).
+ * SQLite persistence layer for StarWise (schema v1.6.0).
  *
  * Design: write-through with a compatibility mind. The in-memory `db` object
  * stays the working model exactly as before; this module persists entities
@@ -13,6 +13,9 @@
  *     reconstruct entities.
  *   - `backup_versions` is a real table so per-repo backup history can grow
  *     without bloating the entity rows.
+ *   - `repos_fts` (FTS5) powers conversational repo search and is kept in
+ *     sync by the diff-save (it already knows which repos changed).
+ *   - `chat_conversations` / `chat_messages` back the in-app AI chat.
  *
  * `save()` diffs against the snapshot taken at load/import time and writes
  * only changed rows inside one transaction, so the old "rewrite the whole
@@ -22,7 +25,7 @@
 const Database = require('better-sqlite3');
 const fs = require('fs');
 
-const SCHEMA_VERSION = '1.5.0';
+const SCHEMA_VERSION = '1.6.0';
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -70,6 +73,27 @@ CREATE TABLE IF NOT EXISTS unstar_history (
   unstarred_at TEXT,
   unstar_type TEXT
 );
+CREATE TABLE IF NOT EXISTS chat_conversations (
+  id TEXT PRIMARY KEY,
+  title TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  repo_ids_json TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_conv ON chat_messages(conversation_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS repos_fts USING fts5(
+  full_name,
+  description,
+  tags,
+  language,
+  list_names
+);
 `;
 
 function emptySnapshot() {
@@ -106,6 +130,12 @@ class SqliteStore {
     this.db.pragma('busy_timeout = 5000');
     this.db.pragma('foreign_keys = ON');
     this.db.exec(SCHEMA_SQL);
+    // Additive schema upgrade: the CREATEs above are idempotent, but rows
+    // written before the FTS index existed must be indexed once.
+    if (this.getVersion() !== SCHEMA_VERSION) {
+      this._rebuildFts();
+      this.setVersion(SCHEMA_VERSION);
+    }
     return this;
   }
 
@@ -162,6 +192,7 @@ class SqliteStore {
     const insert = this.db.transaction((s) => {
       this.db.exec('DELETE FROM backup_versions; DELETE FROM repos; DELETE FROM lists; DELETE FROM settings; DELETE FROM unstar_history;');
       this._insertState(s);
+      this._rebuildFts();
       this.setVersion(SCHEMA_VERSION);
     });
     insert(state);
@@ -173,13 +204,17 @@ class SqliteStore {
     const next = buildSnapshot(state);
     const stats = { repos: 0, reposDeleted: 0, lists: 0, listsDeleted: 0, settings: 0, settingsDeleted: 0, unstar: false };
     const prev = this.snapshot;
+    const listMap = this._listNameMap(state);
+    const writtenIds = new Set();
+    const changedListIds = new Set();
 
     const run = this.db.transaction(() => {
       // Repos: upsert changed, delete removed (with their backup history rows)
       for (const repo of state.starredRepos || []) {
         const id = String(repo.id);
         if (prev.repos.get(id) !== next.repos.get(id)) {
-          this._upsertRepo(repo);
+          this._upsertRepo(repo, listMap);
+          writtenIds.add(id);
           stats.repos++;
         }
       }
@@ -187,6 +222,7 @@ class SqliteStore {
         if (!next.repos.has(id)) {
           this.db.prepare('DELETE FROM backup_versions WHERE repo_id = ?').run(id);
           this.db.prepare('DELETE FROM repos WHERE id = ?').run(id);
+          this.db.prepare('DELETE FROM repos_fts WHERE rowid = ?').run(Number(id));
           stats.reposDeleted++;
         }
       }
@@ -196,13 +232,28 @@ class SqliteStore {
         const id = String(list.id);
         if (prev.lists.get(id) !== next.lists.get(id)) {
           this._upsertList(list);
+          changedListIds.add(id);
           stats.lists++;
         }
       }
       for (const id of prev.lists.keys()) {
         if (!next.lists.has(id)) {
           this.db.prepare('DELETE FROM lists WHERE id = ?').run(id);
+          changedListIds.add(id);
           stats.listsDeleted++;
+        }
+      }
+
+      // A list rename/removal changes the searchable list names of its member
+      // repos - refresh their FTS rows even when the repo itself is unchanged.
+      if (changedListIds.size) {
+        for (const repo of state.starredRepos || []) {
+          const id = String(repo.id);
+          if (writtenIds.has(id)) continue;
+          if ((repo.listIds || []).some(lid => changedListIds.has(String(lid)))) {
+            this._upsertRepo(repo, listMap);
+            writtenIds.add(id);
+          }
         }
       }
 
@@ -268,10 +319,139 @@ class SqliteStore {
     return this.loadAll();
   }
 
+  // --- conversational search ---------------------------------------------
+
+  /**
+   * Ranked repo search for the AI chat: FTS5 BM25 over name/description/
+   * tags/language/list names, with a substring fallback for typo-ish input.
+   * Returns compact candidates (the chat prompt does not need full entities).
+   */
+  searchRepos(query, limit = 20) {
+    const tokens = String(query).toLowerCase()
+      .split(/[^a-z0-9+#._-]+/)
+      .filter(t => t.length >= 2)
+      .slice(0, 12);
+    if (!tokens.length) return [];
+
+    let rows = [];
+    const match = tokens.map(t => '"' + t.replace(/"/g, '""') + '"').join(' OR ');
+    try {
+      rows = this.db.prepare(
+        `SELECT f.rowid AS id, bm25(repos_fts) AS rank
+           FROM repos_fts f WHERE repos_fts MATCH ? ORDER BY rank LIMIT ?`
+      ).all(match, limit * 2);
+    } catch (e) { /* malformed match - fall through to LIKE */ }
+
+    if (!rows.length) {
+      const likes = tokens.map(() => '(lower(full_name) LIKE ? OR lower(COALESCE(description, \'\')) LIKE ?)').join(' OR ');
+      const params = tokens.flatMap(t => [`%${t}%`, `%${t}%`]);
+      rows = this.db.prepare(
+        `SELECT id, 0 AS rank FROM repos WHERE ${likes} LIMIT ?`
+      ).all(...params, limit * 2);
+    }
+
+    const listMap = this._listNameMapFromDb();
+    const selectRepo = this.db.prepare('SELECT data_json FROM repos WHERE id = ?');
+    const results = [];
+    for (const row of rows) {
+      const repoRow = selectRepo.get(row.id);
+      if (!repoRow) continue;
+      const repo = JSON.parse(repoRow.data_json);
+      results.push({
+        id: repo.id,
+        full_name: repo.full_name,
+        description: repo.description || '',
+        language: repo.language || '',
+        tags: [...(repo.aiTags || []), ...(repo.userTags || [])],
+        list_names: (repo.listIds || []).map(lid => listMap.get(String(lid))).filter(Boolean),
+        score: row.rank
+      });
+    }
+    // Names matching the query outrank pure description/tag matches
+    const nameBoost = r => (tokens.some(t => (r.full_name || '').toLowerCase().includes(t)) ? 1 : 0);
+    results.sort((a, b) => nameBoost(b) - nameBoost(a) || (a.score - b.score));
+    return results.slice(0, limit);
+  }
+
+  // --- chat storage ------------------------------------------------------
+
+  createConversation(id, title) {
+    this.db.prepare('INSERT OR IGNORE INTO chat_conversations (id, title, created_at) VALUES (?, ?, ?)')
+      .run(id, title || 'Chat', new Date().toISOString());
+  }
+
+  listConversations() {
+    return this.db.prepare(
+      `SELECT c.id, c.title, c.created_at,
+              (SELECT COUNT(*) FROM chat_messages m WHERE m.conversation_id = c.id) AS message_count,
+              (SELECT MAX(m.created_at) FROM chat_messages m WHERE m.conversation_id = c.id) AS last_message_at
+         FROM chat_conversations c
+        ORDER BY COALESCE(last_message_at, c.created_at) DESC`
+    ).all();
+  }
+
+  addMessage(conversationId, role, content, repoIds) {
+    this.db.prepare(
+      'INSERT INTO chat_messages (conversation_id, role, content, repo_ids_json, created_at) VALUES (?, ?, ?, ?, ?)'
+    ).run(conversationId, role, content, JSON.stringify(repoIds || null), new Date().toISOString());
+  }
+
+  getMessages(conversationId) {
+    return this.db.prepare(
+      'SELECT id, role, content, repo_ids_json, created_at FROM chat_messages WHERE conversation_id = ? ORDER BY id'
+    ).all(conversationId).map(m => ({
+      id: m.id,
+      role: m.role,
+      content: m.content,
+      repoIds: JSON.parse(m.repo_ids_json || 'null'),
+      createdAt: m.created_at
+    }));
+  }
+
+  deleteConversation(id) {
+    this.db.prepare('DELETE FROM chat_messages WHERE conversation_id = ?').run(id);
+    this.db.prepare('DELETE FROM chat_conversations WHERE id = ?').run(id);
+  }
+
   // --- internal writers -------------------------------------------------
 
+  _listNameMap(state) {
+    return new Map((state.lists || []).map(l => [String(l.id), l.name || '']));
+  }
+
+  _listNameMapFromDb() {
+    return new Map(this.db.prepare('SELECT data_json FROM lists').all().map(r => {
+      const l = JSON.parse(r.data_json);
+      return [String(l.id), l.name || ''];
+    }));
+  }
+
+  _rebuildFts() {
+    this.db.exec('DELETE FROM repos_fts');
+    const listMap = this._listNameMapFromDb();
+    const insert = this.db.prepare(
+      'INSERT INTO repos_fts (rowid, full_name, description, tags, language, list_names) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    for (const row of this.db.prepare('SELECT data_json FROM repos').all()) {
+      const repo = JSON.parse(row.data_json);
+      this._ftsRow(insert, repo, listMap);
+    }
+  }
+
+  _ftsRow(insert, repo, listMap) {
+    insert.run(
+      Number(repo.id),
+      repo.full_name || '',
+      repo.description || '',
+      [...(repo.aiTags || []), ...(repo.userTags || [])].join(' '),
+      repo.language || '',
+      (repo.listIds || []).map(lid => listMap.get(String(lid)) || '').join(' ')
+    );
+  }
+
   _insertState(state) {
-    for (const repo of state.starredRepos || []) this._upsertRepo(repo);
+    const listMap = this._listNameMap(state);
+    for (const repo of state.starredRepos || []) this._upsertRepo(repo, listMap);
     for (const list of state.lists || []) this._upsertList(list);
     const insertSetting = this.db.prepare('INSERT INTO settings (key, value_json) VALUES (?, ?)');
     for (const key of Object.keys(state.settings || {})) {
@@ -288,7 +468,7 @@ class SqliteStore {
     }
   }
 
-  _upsertRepo(repo) {
+  _upsertRepo(repo, listMap) {
     const id = String(repo.id);
     this.db.prepare(
       `INSERT INTO repos (id, data_json, full_name, description, language, stargazers_count,
@@ -314,6 +494,14 @@ class SqliteStore {
       JSON.stringify(repo.aiTags || null),
       (repo.backup && repo.backup.status) || null,
       (repo.backup && repo.backup.backupCount != null) ? repo.backup.backupCount : null
+    );
+
+    // Keep the search index in step with the entity row
+    this.db.prepare('DELETE FROM repos_fts WHERE rowid = ?').run(Number(repo.id));
+    this._ftsRow(
+      this.db.prepare('INSERT INTO repos_fts (rowid, full_name, description, tags, language, list_names) VALUES (?, ?, ?, ?, ?, ?)'),
+      repo,
+      listMap || new Map()
     );
 
     // Backup history lives in its own table (grows forever, stays out of the hot row)

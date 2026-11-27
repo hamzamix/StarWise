@@ -9,7 +9,7 @@ import {
   GlobalStyles, Paper, Pagination, Avatar, List, ListItem, ListItemButton, ListItemText, Divider,
   Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Popover,
   Checkbox, IconButton, InputAdornment, Menu, ListItemIcon, Snackbar, Autocomplete, Grid, alpha,
-  Tabs, Tab, ListItemAvatar, Fade, Zoom, Alert, Badge
+  Tabs, Tab, ListItemAvatar, Fade, Zoom, Alert, Badge, Drawer, Fab
 } from '@mui/material';
 
 import GitHubIcon from '@mui/icons-material/GitHub';
@@ -51,6 +51,8 @@ import DeleteSweepIcon from '@mui/icons-material/DeleteSweep';
 import CloudSyncIcon from '@mui/icons-material/CloudSync';
 import CloseIcon from '@mui/icons-material/Close';
 import NotificationsIcon from '@mui/icons-material/Notifications';
+import ChatIcon from '@mui/icons-material/ChatBubbleOutline';
+import SendIcon from '@mui/icons-material/Send';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
@@ -3503,6 +3505,264 @@ function BackupsPage({ showMessage, showConfirm, lists }) {
 }
 
 
+// Compact repo card rendered inside chat answers (self-contained: the full
+// RepoCard's interaction menus live in the pages and don't fit the drawer)
+function ChatRepoCard({ repo, tagColors }) {
+  return (
+    <Card sx={{ mt: 1, bgcolor: 'action.hover' }} variant="outlined">
+      <CardContent sx={{ py: 1, px: 1.5, '&:last-child': { pb: 1.5 } }}>
+        <Link href={repo.html_url} target="_blank" rel="noopener" variant="subtitle2" underline="hover">
+          {repo.full_name}
+        </Link>
+        {repo.description && (
+          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.5 }}>
+            {repo.description}
+          </Typography>
+        )}
+        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
+          {repo.language && <Chip size="small" label={repo.language} sx={{ height: 20, fontSize: '0.65rem' }} />}
+          {(repo.aiTags || []).slice(0, 6).map(tag => (
+            <Chip
+              key={tag}
+              size="small"
+              label={tag}
+              sx={{
+                height: 20, fontSize: '0.65rem',
+                ...(tagColors && tagColors[tag] ? { bgcolor: tagColors[tag], color: '#fff' } : {})
+              }}
+            />
+          ))}
+        </Stack>
+      </CardContent>
+    </Card>
+  );
+}
+
+// AI chat drawer: conversational repository finder
+function ChatDrawer({ tagColors, showMessage }) {
+  const [open, setOpen] = useState(false);
+  const [messages, setMessages] = useState([]); // {role, content, repos}
+  const [conversationId, setConversationId] = useState(null);
+  const [conversations, setConversations] = useState([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const bottomRef = useRef(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, loading]);
+
+  const fetchConversations = async () => {
+    try {
+      const res = await axios.get(`${API_BASE_URL}/api/chat/conversations`);
+      setConversations(res.data || []);
+    } catch (e) { /* non-fatal */ }
+  };
+
+  const handleOpen = () => {
+    setOpen(true);
+    fetchConversations();
+  };
+
+  const startNewChat = () => {
+    setMessages([]);
+    setConversationId(null);
+    setError(null);
+    setShowHistory(false);
+  };
+
+  const loadConversation = async (id) => {
+    try {
+      const res = await axios.get(`${API_BASE_URL}/api/chat/conversations/${id}`);
+      setMessages((res.data.messages || []).map(m => ({ role: m.role, content: m.content, repos: m.repos || [] })));
+      setConversationId(id);
+      setShowHistory(false);
+      setError(null);
+    } catch (e) {
+      showMessage?.('Could not load that conversation', 'Chat', 'error');
+    }
+  };
+
+  const deleteConversation = async (id) => {
+    try {
+      await axios.delete(`${API_BASE_URL}/api/chat/conversations/${id}`);
+      setConversations(prev => prev.filter(c => c.id !== id));
+      if (conversationId === id) startNewChat();
+    } catch (e) {
+      showMessage?.('Could not delete that conversation', 'Chat', 'error');
+    }
+  };
+
+  const send = async () => {
+    const text = input.trim();
+    if (!text || loading) return;
+    setInput('');
+    setError(null);
+    setMessages(prev => [...prev, { role: 'user', content: text, repos: [] }]);
+    setLoading(true);
+    try {
+      const res = await axios.post(`${API_BASE_URL}/api/chat`, { message: text, conversationId });
+      setMessages(prev => [...prev, { role: 'assistant', content: res.data.reply, repos: res.data.repos || [] }]);
+      if (!conversationId) setConversationId(res.data.conversationId);
+      fetchConversations();
+    } catch (e) {
+      setError(e.response?.data?.error || 'Chat failed. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const suggestions = [
+    'Which repo was the voxel game engine I saved?',
+    'Find the monitoring tool in my lists',
+    'What is in my Tools list?'
+  ];
+
+  return (
+    <>
+      <Fab
+        color="primary"
+        onClick={handleOpen}
+        sx={{ position: 'fixed', bottom: 24, right: 24, zIndex: 1200 }}
+        aria-label="Open repository finder chat"
+      >
+        <ChatIcon />
+      </Fab>
+      <Drawer
+        anchor="right"
+        open={open}
+        onClose={() => setOpen(false)}
+        PaperProps={{ sx: { width: { xs: '100%', sm: 440 } } }}
+      >
+        {/* Header */}
+        <Box sx={{ p: 2, display: 'flex', alignItems: 'center', gap: 1, borderBottom: '1px solid', borderColor: 'divider' }}>
+          <ChatIcon fontSize="small" />
+          <Typography variant="subtitle1" sx={{ flexGrow: 1, fontWeight: 600 }}>Repository Finder</Typography>
+          <Tooltip title="History">
+            <IconButton size="small" onClick={() => setShowHistory(v => !v)}>
+              <HistoryIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+          <Tooltip title="New chat">
+            <IconButton size="small" onClick={startNewChat}>
+              <AddIcon fontSize="small" />
+            </IconButton>
+          </Tooltip>
+          <IconButton size="small" onClick={() => setOpen(false)}>
+            <CloseIcon fontSize="small" />
+          </IconButton>
+        </Box>
+
+        {showHistory ? (
+          /* Conversation history */
+          <Box sx={{ flex: 1, overflowY: 'auto', p: 1 }}>
+            {conversations.length === 0 && (
+              <Typography variant="body2" color="text.secondary" sx={{ p: 2 }}>
+                No conversations yet.
+              </Typography>
+            )}
+            <List dense>
+              {conversations.map(conv => (
+                <ListItem
+                  key={conv.id}
+                  secondaryAction={
+                    <IconButton edge="end" size="small" onClick={() => deleteConversation(conv.id)}>
+                      <DeleteIcon fontSize="small" />
+                    </IconButton>
+                  }
+                  disablePadding
+                >
+                  <ListItemButton selected={conv.id === conversationId} onClick={() => loadConversation(conv.id)}>
+                    <ListItemText
+                      primary={conv.title}
+                      secondary={`${conv.message_count} messages · ${new Date(conv.last_message_at || conv.created_at).toLocaleString()}`}
+                      primaryTypographyProps={{ noWrap: true, variant: 'body2' }}
+                      secondaryTypographyProps={{ noWrap: true, variant: 'caption' }}
+                    />
+                  </ListItemButton>
+                </ListItem>
+              ))}
+            </List>
+          </Box>
+        ) : (
+          /* Conversation */
+          <Box sx={{ flex: 1, overflowY: 'auto', p: 2 }}>
+            {messages.length === 0 && !loading && (
+              <Box sx={{ textAlign: 'center', mt: 4 }}>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                  Ask me to find a repository in your collection - by topic,
+                  language, tag, list, or any half-remembered detail.
+                </Typography>
+                <Stack spacing={1} alignItems="center">
+                  {suggestions.map(s => (
+                    <Chip key={s} label={s} variant="outlined" onClick={() => setInput(s)} sx={{ maxWidth: '100%' }} />
+                  ))}
+                </Stack>
+              </Box>
+            )}
+            {messages.map((m, i) => (
+              <Box key={i} sx={{ mb: 2, display: 'flex', justifyContent: m.role === 'user' ? 'flex-end' : 'flex-start' }}>
+                <Paper
+                  elevation={0}
+                  sx={{
+                    p: 1.5, maxWidth: '88%', borderRadius: 2,
+                    bgcolor: m.role === 'user' ? 'primary.main' : 'action.hover',
+                    color: m.role === 'user' ? 'primary.contrastText' : 'text.primary',
+                    '& a': { color: m.role === 'user' ? 'inherit' : 'primary.main' }
+                  }}
+                >
+                  {m.role === 'assistant'
+                    ? <ReactMarkdown>{m.content}</ReactMarkdown>
+                    : <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap' }}>{m.content}</Typography>}
+                  {(m.repos || []).map(repo => (
+                    <ChatRepoCard key={repo.id} repo={repo} tagColors={tagColors} />
+                  ))}
+                </Paper>
+              </Box>
+            ))}
+            {loading && (
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, color: 'text.secondary' }}>
+                <CircularProgress size={16} />
+                <Typography variant="caption">Searching your collection…</Typography>
+              </Box>
+            )}
+            {error && (
+              <Alert severity="error" sx={{ mt: 1 }} onClose={() => setError(null)}>{error}</Alert>
+            )}
+            <div ref={bottomRef} />
+          </Box>
+        )}
+
+        {/* Input */}
+        {!showHistory && (
+          <Box sx={{ p: 2, borderTop: '1px solid', borderColor: 'divider', display: 'flex', gap: 1 }}>
+            <TextField
+              fullWidth
+              size="small"
+              multiline
+              maxRows={4}
+              placeholder="Which repo was that…?"
+              value={input}
+              onChange={e => setInput(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+            />
+            <IconButton color="primary" onClick={send} disabled={loading || !input.trim()}>
+              <SendIcon />
+            </IconButton>
+          </Box>
+        )}
+      </Drawer>
+    </>
+  );
+}
+
 function SettingsDialog({ open, onClose, currentProvider: initialProvider, onProviderChange, onAccentColorChange, onTagColorsChange, showMessage, showConfirm }) {
   const [providers, setProviders] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -4225,7 +4485,7 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
 
 
   // Version management state - use injected version from build time
-  const [currentVersion] = useState(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.5.0');
+  const [currentVersion] = useState(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.6.0');
   const [hasUpdate, setHasUpdate] = useState(false);
   const [latestVersion, setLatestVersion] = useState(null);
 
@@ -4725,6 +4985,7 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
         {page === 'analytics' && <AnalyticsDashboard />}
         {page === 'unstar-history' && <UnstarHistoryPage showMessage={showMessage} showConfirm={showConfirm} />}
       </main>
+      <ChatDrawer tagColors={tagColors} showMessage={showMessage} />
       <SettingsDialog
         open={settingsDialogOpen}
         onClose={() => setSettingsDialogOpen(false)}
