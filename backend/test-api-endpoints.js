@@ -166,7 +166,8 @@ require('./index.js');
   // --- Test 2: model lists for every provider ---
   console.log('\nTest 2: GET /api/ai/models per provider');
   const modelChecks = {
-    gemini: m => m.length > 5 && m.every(x => x.id.startsWith('gemini-')),
+    gemini: m => m.length > 10 &&
+      m.every(x => x.id.startsWith('gemini-') && !/(image|tts|transcribe|nano-banana|robotics|embedding)/i.test(x.id)),
     openai: m => m.length > 10 && m.every(x => typeof x.id === 'string'),
     anthropic: m => m.length > 0 && m.every(x => typeof x.id === 'string' && x.name),
     openrouter: m => m.length > 50 && m.every(x => typeof x.id === 'string' && x.name),

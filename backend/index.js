@@ -2342,7 +2342,9 @@ const XIAOMI_MODEL_CATALOGUE = [
 
 // Heuristics hiding obviously non-chat models from the picker
 const MODEL_EXCLUDE_PATTERNS = {
-  gemini: /embedding|(^|\/)aqa/i,
+  // image generation (incl. the "nano banana" image line), TTS, speech-to-text,
+  // robotics action models and embeddings - only text LLMs are useful here
+  gemini: /embedding|(^|\/)aqa|image|tts|transcribe|nano-banana|robotics/i,
   openai: /whisper|dall-e|tts|transcribe|embedding|moderation|search|audio|image|computer-use/i,
   nvidia: /flux|sdxl|embedding|rerank|upscale|imagen|stable-diffusion/i
   // anthropic: small all-chat list, openrouter: keep existing show-everything
