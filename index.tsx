@@ -3585,6 +3585,7 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
         { name: 'nvidia', kind: 'api', displayName: 'NVIDIA Build API', description: 'Llama, Mistral & more via NVIDIA hosted inference' },
         { name: 'deepseek', kind: 'api', displayName: 'DeepSeek', description: 'DeepSeek V4 Flash / Pro via the official API' },
         { name: 'xiaomi', kind: 'api', displayName: 'Xiaomi MiMo', description: "MiMo V2.6 models via Xiaomi's MiMo API" },
+        { name: 'lmstudio', kind: 'local', displayName: 'LM Studio', description: "Local models via LM Studio's OpenAI-compatible server" },
         { name: 'opencode', kind: 'cli', displayName: 'OpenCode (CLI)', description: 'Uses your installed opencode CLI - no API key needed' }
       ]);
     } finally {
@@ -3608,6 +3609,11 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
     }
     if (meta && meta.kind === 'cli' && !meta.configured) {
       setModelError('opencode CLI not found. Install it with: npm install -g opencode-ai');
+      setLoadingModels(false);
+      return;
+    }
+    if (meta && meta.kind === 'local' && !meta.configured) {
+      setModelError('LM Studio server not reachable. Start the local server in LM Studio (Developer → Serve) or set LMSTUDIO_BASE_URL in backend/.env.');
       setLoadingModels(false);
       return;
     }
@@ -3681,7 +3687,9 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
                     <Chip
                       label={provider.kind === 'cli'
                         ? (provider.configured ? 'Installed' : 'Not installed')
-                        : (provider.configured ? 'Configured' : 'Key Required')}
+                        : provider.kind === 'local'
+                          ? (provider.configured ? 'Running' : 'Not running')
+                          : (provider.configured ? 'Configured' : 'Key Required')}
                       size="small"
                       color={provider.configured ? 'success' : 'default'}
                       variant={provider.configured ? 'filled' : 'outlined'}
@@ -3730,7 +3738,9 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
                         ? `Selected ID: ${selectedModel}`
                         : selectedProvider === 'opencode'
                           ? 'Empty = use your opencode default model'
-                          : `Empty = provider default (${providerDefaults[selectedProvider] || 'unset'})`}
+                          : selectedProvider === 'lmstudio'
+                            ? 'Empty = use the first model LM Studio serves'
+                            : `Empty = provider default (${providerDefaults[selectedProvider] || 'unset'})`}
                     />
                   )}
                   renderOption={(props, option) => {

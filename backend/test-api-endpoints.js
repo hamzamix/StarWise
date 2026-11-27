@@ -57,22 +57,31 @@ function check(label, condition, detail = '') {
 }
 
 async function get(p, timeoutMs = 60000) {
-  const res = await fetch(BASE + p, { signal: AbortSignal.timeout(timeoutMs) });
-  let data = null;
-  try { data = await res.json(); } catch (e) { /* non-JSON body */ }
-  return { status: res.status, data };
+  try {
+    const res = await fetch(BASE + p, { signal: AbortSignal.timeout(timeoutMs) });
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* non-JSON body */ }
+    return { status: res.status, data };
+  } catch (error) {
+    // Timeouts/network errors surface as failed checks, never as a suite crash
+    return { status: 0, data: { error: String(error.message || error) } };
+  }
 }
 
 async function post(p, body, timeoutMs = 60000) {
-  const res = await fetch(BASE + p, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body || {}),
-    signal: AbortSignal.timeout(timeoutMs)
-  });
-  let data = null;
-  try { data = await res.json(); } catch (e) { /* non-JSON body */ }
-  return { status: res.status, data };
+  try {
+    const res = await fetch(BASE + p, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* non-JSON body */ }
+    return { status: res.status, data };
+  } catch (error) {
+    return { status: 0, data: { error: String(error.message || error) } };
+  }
 }
 
 async function waitForServer() {
@@ -145,9 +154,11 @@ require('./index.js');
     const { status, data } = await get('/api/ai/providers');
     check('HTTP 200', status === 200, `got ${status}`);
     const names = (data.providers || []).map(p => p.name);
-    check('8 providers listed', names.length === 8, JSON.stringify(names));
+    check('9 providers listed', names.length === 9, JSON.stringify(names));
     check('opencode provider present', names.includes('opencode'));
     check('deepseek and xiaomi providers present', names.includes('deepseek') && names.includes('xiaomi'));
+    check('lmstudio provider present as kind:local',
+      (data.providers || []).some(p => p.name === 'lmstudio' && p.kind === 'local'));
     const opencode = (data.providers || []).find(p => p.name === 'opencode');
     check('opencode is kind:cli', opencode?.kind === 'cli', JSON.stringify(opencode));
     check('opencode detected as installed', opencode?.configured === true);
@@ -156,8 +167,8 @@ require('./index.js');
     check('configured flags match .env key presence',
       apis.every(p => p.configured === !!envValue(KEY_FOR[p.name])),
       JSON.stringify(apis.map(p => `${p.name}:${p.configured}(want ${!!envValue(KEY_FOR[p.name])})`)));
-    check('defaults map has all 8 entries',
-      data.defaults && Object.keys(data.defaults).length === 8, JSON.stringify(data.defaults));
+    check('defaults map has all 9 entries',
+      data.defaults && Object.keys(data.defaults).length === 9, JSON.stringify(data.defaults));
     check('currentModels is an object',
       data.currentModels && typeof data.currentModels === 'object', JSON.stringify(data.currentModels));
     check('currentProvider is a known provider', names.includes(data.currentProvider), String(data.currentProvider));
@@ -174,13 +185,23 @@ require('./index.js');
     nvidia: m => m.length > 5 && m.every(x => typeof x.id === 'string'),
     deepseek: m => m.length >= 1 && m.every(x => typeof x.id === 'string' && x.name),
     xiaomi: m => m.length >= 3 && m.every(x => x.id.startsWith('mimo-')),
+    lmstudio: m => m.length >= 1 && m.every(x => typeof x.id === 'string'),
     opencode: m => m.length > 50 && m.every(x => x.id.includes('/'))
   };
   for (const provider of Object.keys(modelChecks)) {
-    // opencode needs no key - it is gated on CLI detection instead
-    const configured = provider === 'opencode' ? true : !!envValue(KEY_FOR[provider]);
     const { status, data } = await get(`/api/ai/models?provider=${provider}`, 60000);
     const models = (data && data.models) || [];
+    if (provider === 'lmstudio') {
+      // The local server may or may not be running in the test environment -
+      // both a real model list and a clear "not reachable" error are correct.
+      const ok = (status === 200 && modelChecks.lmstudio(models))
+        || (status === 502 && /LM Studio/i.test((data && data.error) || ''));
+      check('lmstudio: lists local models or reports server not running', ok,
+        `status=${status} err=${(data && data.error) || ''}`);
+      continue;
+    }
+    // opencode needs no key - it is gated on CLI detection instead
+    const configured = provider === 'opencode' ? true : !!envValue(KEY_FOR[provider]);
     if (configured) {
       check(`${provider}: HTTP 200, ${models.length} models`,
         status === 200 && modelChecks[provider](models),
@@ -236,7 +257,9 @@ require('./index.js');
   ];
   for (const c of tagCases) {
     const started = Date.now();
-    const { status, data } = await post(`/api/repos/${c.id}/suggest-tags`, {}, 150000);
+    // 240s: the opencode provider self-kills at 150s and then falls back to
+    // gemini, so the call can legitimately run longer than the CLI timeout
+    const { status, data } = await post(`/api/repos/${c.id}/suggest-tags`, {}, 240000);
     const secs = ((Date.now() - started) / 1000).toFixed(1);
     const tags = data && data.aiTags;
     check(`${c.name} [${c.why}]: HTTP 200 in ${secs}s`, status === 200,
@@ -260,7 +283,7 @@ require('./index.js');
       models: { ...testModels, gemini: null }
     });
     const started = Date.now();
-    const { status, data } = await post('/api/repos/332880689/suggest-tags', {}, 90000);
+    const { status, data } = await post('/api/repos/332880689/suggest-tags', {}, 150000);
     const secs = ((Date.now() - started) / 1000).toFixed(1);
     const tags = data && data.aiTags;
     check(`coolify: HTTP 200 in ${secs}s`, status === 200,

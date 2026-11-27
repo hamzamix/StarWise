@@ -466,6 +466,53 @@ class XiaomiProvider extends AIProvider {
   }
 }
 
+// LM Studio Provider (local OpenAI-compatible server)
+// LM Studio serves local models at http://localhost:1234/v1 by default and
+// needs no API key. LMSTUDIO_BASE_URL / LMSTUDIO_API_KEY override for custom
+// setups (in Docker use http://host.docker.internal:1234/v1).
+function lmstudioBaseURL() {
+  return process.env.LMSTUDIO_BASE_URL || 'http://localhost:1234/v1';
+}
+
+class LmstudioProvider extends AIProvider {
+  constructor(model) {
+    super('lmstudio', process.env.LMSTUDIO_API_KEY || 'lm-studio');
+    this.model = model || null;
+    this.client = new OpenAI({ apiKey: this.apiKey, baseURL: lmstudioBaseURL() });
+  }
+
+  async complete(prompt, opts = {}) {
+    if (!this.model) {
+      // No model picked: use whatever LM Studio serves first
+      const list = await this.client.models.list();
+      const first = (list.data || [])[0];
+      if (!first) throw new Error('LM Studio has no models loaded');
+      this.model = first.id;
+    }
+
+    const params = {
+      model: this.model,
+      messages: [{ role: "user", content: prompt }]
+    };
+    // response_format is deliberately not sent: local models vary in JSON
+    // mode support, and the prompt + tolerant parser already handle JSON.
+    if (opts.maxTokens) params.max_tokens = opts.maxTokens;
+
+    const response = await this.client.chat.completions.create(params);
+    return (response.choices[0].message.content || '').trim();
+  }
+}
+
+// Is the LM Studio local server up? (drives the provider's status chip)
+async function probeLmstudio() {
+  try {
+    await axios.get(`${lmstudioBaseURL()}/models`, { timeout: 2500 });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // OpenCode CLI Provider
 // Uses the locally installed `opencode` binary instead of an API key: it
@@ -701,6 +748,11 @@ function createAIProvider(providerName, model) {
     return new OpencodeProvider(model);
   }
 
+  // LM Studio serves local models without an API key
+  if (providerName === 'lmstudio') {
+    return new LmstudioProvider(model);
+  }
+
   const apiKeys = {
     gemini: process.env.API_KEY,
     openai: process.env.OPENAI_API_KEY,
@@ -745,6 +797,7 @@ const PROVIDER_DEFAULTS = {
   nvidia: 'meta/llama-3.1-70b-instruct',
   deepseek: 'deepseek-flash',
   xiaomi: 'mimo-v2.6-flash',
+  lmstudio: null, // null -> use the first model LM Studio serves
   opencode: null // null -> opencode's own configured default model
 };
 
@@ -2265,6 +2318,7 @@ app.get('/api/ai/providers', ensureAuth, async (req, res) => {
     { name: 'nvidia', kind: 'api', displayName: 'NVIDIA Build API', description: 'Llama, Mistral & more via NVIDIA hosted inference' },
     { name: 'deepseek', kind: 'api', displayName: 'DeepSeek', description: 'DeepSeek V4 Flash / Pro via the official API' },
     { name: 'xiaomi', kind: 'api', displayName: 'Xiaomi MiMo', description: "MiMo V2.6 models via Xiaomi's MiMo API (pay-as-you-go or Token Plan)" },
+    { name: 'lmstudio', kind: 'local', displayName: 'LM Studio', description: "Local models via LM Studio's OpenAI-compatible server" },
     { name: 'opencode', kind: 'cli', displayName: 'OpenCode (CLI)', description: 'Uses your installed opencode CLI and its configured models - no API key needed' }
   ];
 
@@ -2276,6 +2330,7 @@ app.get('/api/ai/providers', ensureAuth, async (req, res) => {
     nvidia: !!process.env.NVIDIA_API_KEY,
     deepseek: !!process.env.DEEPSEEK_API_KEY,
     xiaomi: !!process.env.XIAOMI_API_KEY,
+    lmstudio: await probeLmstudio(),
     opencode: (await detectOpencode()).installed
   };
 
@@ -2330,7 +2385,7 @@ app.post('/api/ai/provider', ensureAuth, async (req, res) => {
 // ---------------------------------------------------------------------------
 const modelListCache = new Map(); // provider -> { expires, models }
 const MODEL_LIST_TTL_MS = 30 * 60 * 1000;
-const KNOWN_MODEL_PROVIDERS = ['gemini', 'openai', 'anthropic', 'openrouter', 'nvidia', 'deepseek', 'xiaomi', 'opencode'];
+const KNOWN_MODEL_PROVIDERS = ['gemini', 'openai', 'anthropic', 'openrouter', 'nvidia', 'deepseek', 'xiaomi', 'lmstudio', 'opencode'];
 
 // Official Xiaomi MiMo model catalogue - fallback when GET /models is
 // unavailable on some MiMo endpoints (docs model enum, v2.6 series)
@@ -2346,7 +2401,8 @@ const MODEL_EXCLUDE_PATTERNS = {
   // robotics action models and embeddings - only text LLMs are useful here
   gemini: /embedding|(^|\/)aqa|image|tts|transcribe|nano-banana|robotics/i,
   openai: /whisper|dall-e|tts|transcribe|embedding|moderation|search|audio|image|computer-use/i,
-  nvidia: /flux|sdxl|embedding|rerank|upscale|imagen|stable-diffusion/i
+  nvidia: /flux|sdxl|embedding|rerank|upscale|imagen|stable-diffusion/i,
+  lmstudio: /embedding|clip|whisper|tts|diffusion|image/i
   // anthropic: small all-chat list, openrouter: keep existing show-everything
   // behaviour, opencode: whatever the user's providers expose.
 };
@@ -2454,6 +2510,20 @@ async function fetchModelsForProvider(provider) {
           return XIAOMI_MODEL_CATALOGUE;
         }
         throw error;
+      }
+    }
+    case 'lmstudio': {
+      try {
+        const headers = process.env.LMSTUDIO_API_KEY
+          ? { 'Authorization': `Bearer ${process.env.LMSTUDIO_API_KEY}` }
+          : {};
+        const response = await axios.get(`${lmstudioBaseURL()}/models`, { headers, timeout: 5000 });
+        return (response.data.data || [])
+          .map(m => ({ id: m.id, name: m.name || m.id }))
+          .filter(m => m.id && !exclude.test(m.id))
+          .sort((a, b) => a.id.localeCompare(b.id));
+      } catch (error) {
+        throw new Error(`LM Studio server not reachable at ${lmstudioBaseURL()} - start the local server in LM Studio (Developer > Serve). (${error.message})`);
       }
     }
     case 'opencode': {
