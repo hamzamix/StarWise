@@ -295,6 +295,33 @@ require('./index.js');
     if (Array.isArray(tags)) console.log(`    → ${tags.join(', ')}`);
   }
 
+  // --- Test 5b: E2E suggest-tags via LM Studio (skips when not running) ---
+  console.log('\nTest 5b: E2E suggest-tags via LM Studio (local server)');
+  {
+    const probe = await get('/api/ai/models?provider=lmstudio');
+    if (probe.status !== 200) {
+      console.log('  ⏭️  LM Studio server not running - skipped');
+    } else {
+      // model: null exercises the auto-pick (instruct-model preference)
+      await post('/api/ai/provider', {
+        provider: 'lmstudio',
+        model: null,
+        models: { ...testModels, lmstudio: null }
+      });
+      const started = Date.now();
+      const { status, data } = await post('/api/repos/332880689/suggest-tags', {}, 240000);
+      const secs = ((Date.now() - started) / 1000).toFixed(1);
+      const tags = data && data.aiTags;
+      check(`coolify via lmstudio: HTTP 200 in ${secs}s`, status === 200,
+        `status=${status} body=${JSON.stringify(data).slice(0, 300)}`);
+      check('coolify via lmstudio: aiTagsGenerated=true', !!(data && data.aiTagsGenerated === true));
+      check('coolify via lmstudio: 1-8 string tags',
+        Array.isArray(tags) && tags.length >= 1 && tags.length <= 8 && tags.every(t => typeof t === 'string'),
+        JSON.stringify(tags));
+      if (Array.isArray(tags)) console.log(`    → ${tags.join(', ')}`);
+    }
+  }
+
   // --- Test 6: restore original settings ---
   console.log('\nTest 6: restore original settings');
   {

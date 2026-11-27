@@ -3739,7 +3739,7 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
                         : selectedProvider === 'opencode'
                           ? 'Empty = use your opencode default model'
                           : selectedProvider === 'lmstudio'
-                            ? 'Empty = use the first model LM Studio serves'
+                            ? 'Empty = auto-pick an instruct model from LM Studio'
                             : `Empty = provider default (${providerDefaults[selectedProvider] || 'unset'})`}
                     />
                   )}

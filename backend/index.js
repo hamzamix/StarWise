@@ -282,6 +282,7 @@ const TAGS_RESPONSE_SCHEMA = {
 // Tolerant parser: strips markdown fences and any prose around the JSON
 function parseTagsResponse(rawText) {
   let jsonText = (rawText || '').trim();
+  if (!jsonText) throw new Error('Model returned an empty response');
   if (jsonText.includes('```')) {
     jsonText = jsonText.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
   }
@@ -478,16 +479,22 @@ class LmstudioProvider extends AIProvider {
   constructor(model) {
     super('lmstudio', process.env.LMSTUDIO_API_KEY || 'lm-studio');
     this.model = model || null;
-    this.client = new OpenAI({ apiKey: this.apiKey, baseURL: lmstudioBaseURL() });
+    this.client = new OpenAI({
+      apiKey: this.apiKey,
+      baseURL: lmstudioBaseURL(),
+      timeout: 240000 // local inference can be slow, but must never hang the tag loop
+    });
   }
 
   async complete(prompt, opts = {}) {
     if (!this.model) {
-      // No model picked: use whatever LM Studio serves first
+      // No model picked: prefer an instruction-tuned model - some loaded
+      // checkpoints (draft/MTP models, niche finetunes) don't follow the
+      // tagging prompt and return empty or unusable answers.
       const list = await this.client.models.list();
-      const first = (list.data || [])[0];
-      if (!first) throw new Error('LM Studio has no models loaded');
-      this.model = first.id;
+      const ids = (list.data || []).map(m => m.id).filter(Boolean);
+      if (!ids.length) throw new Error('LM Studio has no models loaded');
+      this.model = ids.find(id => /instruct|chat/i.test(id)) || ids[0];
     }
 
     const params = {
@@ -496,7 +503,10 @@ class LmstudioProvider extends AIProvider {
     };
     // response_format is deliberately not sent: local models vary in JSON
     // mode support, and the prompt + tolerant parser already handle JSON.
-    if (opts.maxTokens) params.max_tokens = opts.maxTokens;
+    // max_tokens is also deliberately not sent: thinking models (gpt-oss,
+    // qwen3...) spend the output budget on their reasoning first, which
+    // truncates or empties the actual JSON answer. Output size is bounded
+    // by the model's own default instead.
 
     const response = await this.client.chat.completions.create(params);
     return (response.choices[0].message.content || '').trim();
