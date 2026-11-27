@@ -14,6 +14,7 @@ const { createWriteStream, existsSync, mkdirSync } = require('fs');
 const { spawn } = require('child_process');
 const os = require('os');
 const DatabaseMigrations = require('./migrations');
+const { SqliteStore, SCHEMA_VERSION: SQL_SCHEMA_VERSION, inspectBackup } = require('./db-sqlite');
 
 
 // --- Environment Variable Check ---
@@ -33,6 +34,10 @@ const PORT = process.env.PORT || 4000;
 const dbPath = process.env.NODE_ENV === 'production' || process.env.USE_DATA_DIR
   ? '/data/db.json'
   : path.join(__dirname, 'db.json');
+// SQLite database (schema v1.5.0+). Lives next to the legacy JSON file,
+// which is kept as the one-time import source and rollback copy.
+const sqlPath = path.join(path.dirname(dbPath), 'starwise.db');
+let store = null;
 let db = { 
   starredRepos: [], 
   lists: [], 
@@ -52,13 +57,53 @@ let db = {
 // Original working version - no sync progress tracking
 
 async function loadDb() {
-  try {
-    const data = await fs.readFile(dbPath, 'utf8');
-    db = JSON.parse(data);
-    console.log(`Database loaded successfully from ${dbPath}. Found ${db.starredRepos.length} repos and ${db.lists.length} lists.`);
+  store = new SqliteStore(sqlPath).open();
 
-    // Apply pending schema migrations before anything else touches the data
-    await runDatabaseMigrations();
+  try {
+    if (!store.isEmpty()) {
+      // Normal boot: state comes from SQLite
+      db = store.loadAll();
+      console.log(`Database loaded from ${sqlPath}. Found ${db.starredRepos.length} repos and ${db.lists.length} lists.`);
+    } else if (existsSync(dbPath)) {
+      // One-time import of the legacy JSON database
+      const data = await fs.readFile(dbPath, 'utf8');
+      db = JSON.parse(data);
+      console.log(`Legacy JSON database found (${db.starredRepos.length} repos). Importing into SQLite...`);
+
+      // Old JSON stores may predate 1.4.0 - run the JSON upgrade chain first
+      await runDatabaseMigrations();
+
+      const counts = { repos: db.starredRepos.length, lists: db.lists.length };
+      store.importAll(db);
+      const verify = store.loadAll();
+      if (verify.starredRepos.length !== counts.repos || verify.lists.length !== counts.lists) {
+        throw new Error(`Import verification failed (${verify.starredRepos.length}/${counts.repos} repos) - JSON file left untouched`);
+      }
+      db = verify;
+
+      // Keep the JSON file as the rollback copy - nothing is deleted
+      const rollbackPath = `${dbPath}.backup-pre-sqlite-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      await fs.rename(dbPath, rollbackPath);
+      console.log(`✅ Import complete: ${counts.repos} repos, ${counts.lists} lists. Rollback copy kept at ${rollbackPath}`);
+    } else {
+      // Fresh install
+      db = {
+        starredRepos: [],
+        lists: [],
+        settings: {
+          aiProvider: 'gemini',
+          aiModel: null,
+          autoUnstarEnabled: false,
+          autoUnstarYears: 5,
+          accentColor: '#58a6ff',
+          tagColors: {}
+        },
+        dbVersion: SQL_SCHEMA_VERSION,
+        unstarHistory: []
+      };
+      store.importAll(db);
+      console.log(`New SQLite database created at ${sqlPath}`);
+    }
 
     // Initialize backup structures for all repositories
     const backupStructuresAdded = initializeBackupStructures();
@@ -72,51 +117,31 @@ async function loadDb() {
     // Restart scheduled backups
     restartScheduledBackups();
   } catch (error) {
-    if (error.code === 'ENOENT') {
-      console.log('No database file found. A new db.json will be created on first data write.');
-      db = { 
-        starredRepos: [], 
-        lists: [], 
-        settings: { 
-          aiProvider: 'gemini', 
-          aiModel: null,
-          autoUnstarEnabled: false,
-          autoUnstarYears: 5,
-          accentColor: '#58a6ff',
-          tagColors: {}
-        }, 
-        dbVersion: '1.3.0',
-        unstarHistory: []
-      };
-      await saveDb(); // Create the initial file
-    } else {
-      console.error('Failed to load database:', error);
-      // Preserve the unreadable file before anything can overwrite it -
-      // booting with an empty in-memory db would otherwise wipe the real
-      // data on the next save.
-      try {
+    console.error('Failed to load database:', error);
+    // Preserve any unreadable source file before anything can overwrite it
+    try {
+      if (existsSync(dbPath)) {
         const corruptPath = `${dbPath}.corrupt.${Date.now()}`;
         await fs.copyFile(dbPath, corruptPath);
         console.error(`Corrupt database preserved at: ${corruptPath}`);
-      } catch (copyError) {
-        console.error('Could not preserve corrupt database file:', copyError.message);
       }
+    } catch (copyError) {
+      console.error('Could not preserve corrupt database file:', copyError.message);
     }
+    // Never boot with empty data over a real database - fail loudly instead
+    throw error;
   }
 }
 
 
 async function saveDb() {
   try {
-    // Write to a temp file, then rename over db.json: a crash or
-    // process.exit() mid-write can never truncate the real database
-    // (rename replaces the target atomically enough for our purposes).
-    const tmpPath = `${dbPath}.tmp`;
-    await fs.writeFile(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-    await fs.rename(tmpPath, dbPath);
+    // Write-through (see db-sqlite.js): only entities that changed since the
+    // last load/save are persisted, inside one transaction. No more rewriting
+    // the whole database on every change, and no crash can truncate it.
+    store.save(db);
   } catch (error) {
     console.error('Failed to save database:', error);
-    try { await fs.unlink(`${dbPath}.tmp`); } catch (e) { /* no leftover */ }
   }
 }
 
@@ -872,17 +897,17 @@ if (!existsSync(dbBackupDir)) mkdirSync(dbBackupDir, { recursive: true });
 async function runAutoDbBackup() {
   try {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const filename = `db-auto-${timestamp}.json`;
+    const filename = `db-auto-${timestamp}.db`;
     const destPath = path.join(dbBackupDir, filename);
     
-    // Save current DB
-    await fs.writeFile(destPath, JSON.stringify(db, null, 2), 'utf8');
+    // Save current DB (consistent online snapshot via VACUUM INTO)
+    store.backupTo(destPath);
     console.log(`[System] Automatic DB backup created: ${filename}`);
     
     // Cleanup old auto-backups (Keep only last 3)
     const files = await fs.readdir(dbBackupDir);
     const autoBackups = files
-      .filter(f => f.startsWith('db-auto-') && f.endsWith('.json'))
+      .filter(f => f.startsWith('db-auto-'))
       .sort()
       .reverse();
       
@@ -3582,17 +3607,18 @@ app.get('/api/backups/db', ensureAuth, async (req, res) => {
     const files = await fs.readdir(dbBackupDir);
     const backups = [];
     for (const file of files) {
-      if (file.endsWith('.json')) {
+      if (file.endsWith('.json') || file.endsWith('.db')) {
         const filePath = path.join(dbBackupDir, file);
         const stats = await fs.stat(filePath);
-        const content = JSON.parse(await fs.readFile(filePath, 'utf8'));
+        // .db = new SQLite snapshot, .json = legacy copy - both inspectable
+        const counts = inspectBackup(filePath);
         backups.push({
           filename: file,
           size: stats.size,
           createdAt: stats.birthtime,
           isAuto: file.startsWith('db-auto-'),
-          listCount: content.lists ? content.lists.length : 0,
-          repoCount: content.starredRepos ? content.starredRepos.length : 0
+          listCount: counts.listCount,
+          repoCount: counts.repoCount
         });
       }
     }
@@ -3607,9 +3633,9 @@ app.get('/api/backups/db', ensureAuth, async (req, res) => {
 app.post('/api/backups/db', ensureAuth, async (req, res) => {
   try {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const filename = `db-manual-${timestamp}.json`;
+    const filename = `db-manual-${timestamp}.db`;
     const destPath = path.join(dbBackupDir, filename);
-    await fs.writeFile(destPath, JSON.stringify(db, null, 2), 'utf8');
+    store.backupTo(destPath);
     res.json({ success: true, filename });
   } catch (error) {
     console.error('Error creating DB backup:', error);
@@ -3639,14 +3665,22 @@ app.post('/api/backups/db/:filename/restore', ensureAuth, async (req, res) => {
   }
 
   try {
-    const content = JSON.parse(await fs.readFile(backupPath, 'utf8'));
-    // Basic validation
-    if (!content.starredRepos || !content.lists) {
-      return res.status(400).json({ error: 'Invalid backup file structure' });
+    if (/\.db$/i.test(filename)) {
+      // SQLite snapshot: swap the file in and reload the working state
+      db = store.replaceWithFile(backupPath);
+    } else {
+      // Legacy JSON copy: import it (running the JSON upgrade chain first)
+      const content = JSON.parse(await fs.readFile(backupPath, 'utf8'));
+      if (!content.starredRepos || !content.lists) {
+        return res.status(400).json({ error: 'Invalid backup file structure' });
+      }
+      db = content;
+      await runDatabaseMigrations();
+      store.importAll(db);
+      db = store.loadAll();
     }
-
-    db = content;
     await saveDb();
+    restartScheduledBackups();
     res.json({ success: true, message: 'Database restored successfully' });
   } catch (error) {
     console.error('Error restoring DB backup:', error);
@@ -4102,7 +4136,12 @@ app.get('*', (req, res) => {
 });
 
 const startServer = async () => {
-  await loadDb();
+  try {
+    await loadDb();
+  } catch (error) {
+    console.error('💥 Fatal: could not load the database. Refusing to start with empty data.', error);
+    process.exit(1);
+  }
   startAutoDbBackupTimer();
   app.listen(PORT, () => console.log(`Backend listening on http://localhost:${PORT}`));
 }

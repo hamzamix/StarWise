@@ -87,3 +87,8 @@ seed-old-db.json
 
 # Tool state
 .superdesign/
+
+# SQLite data (v1.5.0+) and migration leftovers
+backend/starwise.db*
+backend/db.json.backup-pre-sqlite-*.json
+backend/db.json.corrupt.*

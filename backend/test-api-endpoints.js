@@ -87,6 +87,18 @@ async function waitForServer() {
 }
 
 function readDisk() {
+  // v1.5.0+: state lives in SQLite (starwise.db). Fallback to the legacy
+  // JSON file for setups that have not been imported yet.
+  const { SqliteStore } = require('./db-sqlite');
+  const sqlPath = path.join(__dirname, 'starwise.db');
+  if (fs.existsSync(sqlPath)) {
+    const store = new SqliteStore(sqlPath).open();
+    try {
+      return store.loadAll();
+    } finally {
+      store.close();
+    }
+  }
   return JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
 }
 
@@ -123,7 +135,9 @@ require('./index.js');
     dbVersion: onDisk.dbVersion
   };
   console.log(`Baseline: dbVersion=${initial.dbVersion} provider=${initial.provider} aiModels=${JSON.stringify(initial.aiModels)}`);
-  check('db migrated to 1.4.0 on boot', initial.dbVersion === '1.4.0', `got ${initial.dbVersion}`);
+  const { SCHEMA_VERSION } = require('./db-sqlite');
+  check('db migrated to current schema on boot', initial.dbVersion === SCHEMA_VERSION,
+    `got ${initial.dbVersion}, want ${SCHEMA_VERSION}`);
 
   // --- Test 1: providers endpoint ---
   console.log('\nTest 1: GET /api/ai/providers');

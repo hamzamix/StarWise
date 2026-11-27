@@ -14,7 +14,13 @@ StarWise now has an automatic database migration system that safely handles sche
 
 ## Versions
 
-### v1.4.0 (Current)
+### v1.5.0 (Current)
+- **Changed**: the database is now SQLite (`backend/starwise.db`, schema v1.5.0)
+  instead of a JSON file - see "SQLite Storage" below
+- **Kept**: the legacy `db.json` is imported automatically on first boot and
+  preserved as a rollback copy
+
+### v1.4.0
 - **Added**: `backup` field to all repos (status, lastBackup, backupCount, etc.)
 - **Added**: `dbVersion` field to track schema evolution
 - **Ensures**: All lists have proper structure
@@ -25,6 +31,31 @@ StarWise now has an automatic database migration system that safely handles sche
 - No backup field
 - No version tracking
 - No guarantee of list structure
+
+## SQLite Storage (v1.5.0+)
+
+Since v1.5.0 the data lives in `backend/starwise.db` (SQLite) instead of a
+JSON file:
+
+- **First boot after upgrading**: if `db.json` exists and no `starwise.db`
+  does, the JSON file is imported in one transaction (after running the JSON
+  upgrade chain above), verified by entity counts, and renamed to
+  `db.json.backup-pre-sqlite-<timestamp>.json`. Nothing is deleted.
+- **Rollback**: stop the server, delete `starwise.db*`, rename the rollback
+  copy back to `db.json`, start the server - it re-imports.
+- **Saves** are write-through and diff-based: only changed rows are written,
+  inside one transaction. A crash can no longer truncate the database.
+- **DB backups** (`_db_backups/db-auto-*.db`, `db-manual-*.db`) are consistent
+  online snapshots (`VACUUM INTO`). Legacy `.json` backups remain downloadable
+  and restorable.
+- **JSON exports** (the "download backup" endpoint) still exist for humans.
+
+### New schema changes (v1.5.0+)
+
+The JSON migration chain above only runs when importing a legacy `db.json`.
+New schema changes are SQL migrations in `backend/db-sqlite.js`: bump
+`SCHEMA_VERSION`, add a migration in the store, and extend
+`backend/test-db-sqlite.js`.
 
 ## Migrations Included
 

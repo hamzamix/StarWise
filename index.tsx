@@ -3614,7 +3614,9 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
     setLoadingModels(true);
     setModelError(null);
     try {
-      const res = await axios.get(`${API_BASE_URL}/api/ai/models`, { params: { provider } });
+      // Always fetch fresh: users add providers to their opencode or API
+      // accounts outside StarWise and expect the picker to reflect it.
+      const res = await axios.get(`${API_BASE_URL}/api/ai/models`, { params: { provider, refresh: 1 } });
       if (!isCurrent()) return; // a newer provider switch superseded this call
       setAvailableModels(res.data.models || []);
     } catch (error) {
@@ -4213,7 +4215,7 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
 
 
   // Version management state - use injected version from build time
-  const [currentVersion] = useState(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.4.0');
+  const [currentVersion] = useState(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.5.0');
   const [hasUpdate, setHasUpdate] = useState(false);
   const [latestVersion, setLatestVersion] = useState(null);
 
