@@ -50,3 +50,9 @@ db-from-container.json
 seed-old-db.json
 metadata.json
 langu.ini
+
+# SQLite data + migration leftovers - never bake user data into image layers
+backend/starwise.db
+backend/starwise.db-*
+backend/db.json.backup*
+backend/db.json.corrupt.*

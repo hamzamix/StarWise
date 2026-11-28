@@ -31,20 +31,19 @@ ENV NPM_PACKAGE_VERSION=${APP_VERSION}
 RUN echo "Building StarWise version: ${VITE_APP_VERSION}" && npm run build
 
 # Production stage
-FROM node:20-alpine AS production
+FROM node:24-slim AS production
 
 # Add labels
 LABEL maintainer="StarWise Contributors"
 LABEL version="1.6.0"
 
-# Install security updates and dumb-init for proper signal handling
-RUN apk update && apk upgrade && \
-    apk add --no-cache dumb-init curl && \
-    rm -rf /var/cache/apk/*
+# dumb-init for proper signal handling, curl for the healthcheck
+RUN apt-get update && apt-get install -y --no-install-recommends dumb-init curl ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
 
 # Create non-root user for security
-RUN addgroup -g 1001 -S nodejs && \
-    adduser -S starwise -u 1001
+RUN groupadd -g 1001 nodejs && \
+    useradd -u 1001 -g nodejs -m starwise
 
 # Set working directory
 WORKDIR /app
@@ -58,9 +57,19 @@ COPY --chown=starwise:nodejs backend/ ./backend/
 
 
 
-# Install production dependencies for backend
+# Install production dependencies for backend. No prebuilt download is
+# assumed to work (restricted networks fall back to node-gyp), so the
+# glibc toolchain compiles better-sqlite3 from source - the standard,
+# battle-tested path - and is purged right after to keep the image slim.
+# The node one-liner is a mandatory build-time smoke test: it runs a real
+# query, so an image with a broken native binding can never be produced
+# (an earlier musl build loaded fine but SIGSEGV'd on first call).
 WORKDIR /app/backend
-RUN npm ci --only=production && npm cache clean --force
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ && \
+    npm_config_build_from_source=true npm ci --omit=dev && npm cache clean --force && \
+    apt-get purge -y python3 make g++ && apt-get autoremove -y && \
+    apt-get install -y --no-install-recommends libstdc++6 && rm -rf /var/lib/apt/lists/* && \
+    node -e "const D=require('better-sqlite3'); const d=new D(':memory:'); d.exec('CREATE TABLE t (a INTEGER)'); d.prepare('INSERT INTO t VALUES (?)').run(1); if (d.prepare('SELECT a FROM t').get().a !== 1) throw new Error('smoke test failed'); console.log('better-sqlite3 binding OK - smoke test passed on final image state');"
 
 # Create data directory with proper permissions
 RUN mkdir -p /data && chown -R starwise:nodejs /data && chown -R starwise:nodejs /app
