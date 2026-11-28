@@ -354,8 +354,11 @@ function RepoFilters({ filters, onFiltersChange, languages, lists = [], allTags 
   }, [lists, listSearch, listTab]);
 
   const filteredTags = useMemo(() => {
-    if (!tagSearch) return allTags;
-    return allTags.filter(t => t.toLowerCase().includes(tagSearch.toLowerCase()));
+    // Hidden until typing: rendering the full tag vocabulary (thousands of
+    // MenuItems) dragged down the filter menu and everything behind it.
+    if (!tagSearch.trim()) return [];
+    const q = tagSearch.toLowerCase();
+    return allTags.filter(t => t.toLowerCase().includes(q)).slice(0, 50);
   }, [allTags, tagSearch]);
 
   return (
@@ -476,26 +479,35 @@ function RepoFilters({ filters, onFiltersChange, languages, lists = [], allTags 
         </MenuItem>
         <Divider />
         {filteredTags.length > 0 ? (
-          filteredTags.map(tag => {
-            const tagColor = tagColors?.[tag];
-            return (
-              <MenuItem key={tag} onClick={() => handleTagToggle(tag)}>
-                <ListItemIcon sx={{ minWidth: 32 }}>
-                  {filters.tags?.includes(tag) ? <CheckIcon fontSize="small" color="primary" /> : <Box sx={{ width: 20 }} />}
-                </ListItemIcon>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flex: 1 }}>
-                  {tagColor && (
-                    <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: tagColor, flexShrink: 0, border: '1px solid rgba(128,128,128,0.3)' }} />
-                  )}
-                  <ListItemText primary={tag} />
-                </Box>
+          <>
+            {filteredTags.map(tag => {
+              const tagColor = tagColors?.[tag];
+              return (
+                <MenuItem key={tag} onClick={() => handleTagToggle(tag)}>
+                  <ListItemIcon sx={{ minWidth: 32 }}>
+                    {filters.tags?.includes(tag) ? <CheckIcon fontSize="small" color="primary" /> : <Box sx={{ width: 20 }} />}
+                  </ListItemIcon>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flex: 1 }}>
+                    {tagColor && (
+                      <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: tagColor, flexShrink: 0, border: '1px solid rgba(128,128,128,0.3)' }} />
+                    )}
+                    <ListItemText primary={tag} />
+                  </Box>
+                </MenuItem>
+              );
+            })}
+            {filteredTags.length === 50 && (
+              <MenuItem disabled>
+                <Typography variant="caption" sx={{ px: 2, py: 1, color: 'text.secondary' }}>
+                  Showing first 50 matches — type more to narrow
+                </Typography>
               </MenuItem>
-            );
-          })
+            )}
+          </>
         ) : (
           <MenuItem disabled>
             <Typography variant="caption" sx={{ px: 2, py: 1, color: 'text.secondary' }}>
-              {tagSearch ? 'No matching tags' : 'No tags found. Try syncing.'}
+              {tagSearch ? 'No matching tags' : `Type to search ${allTags.length} tags`}
             </Typography>
           </MenuItem>
         )}
@@ -974,7 +986,7 @@ interface RepoCardProps {
   showConfirm?: (message: string, onConfirm: () => void, title?: string) => void;
 }
 
-function RepoCard({ repo, lists, onMoveRepo, onAddTag, onDeleteTag, onSuggestTags, onCreateList, onTagClick, onUpdateRepo, onUnstar, onListClick, tagColors, showMessage, showConfirm }: RepoCardProps) {
+const RepoCard = React.memo(function RepoCard({ repo, lists, onMoveRepo, onAddTag, onDeleteTag, onSuggestTags, onCreateList, onTagClick, onUpdateRepo, onUnstar, onListClick, tagColors, showMessage, showConfirm }: RepoCardProps) {
   const [newTag, setNewTag] = useState('');
   const [isSuggesting, setIsSuggesting] = useState(false);
   const [isBackingUp, setIsBackingUp] = useState(false);
@@ -1449,7 +1461,7 @@ function RepoCard({ repo, lists, onMoveRepo, onAddTag, onDeleteTag, onSuggestTag
       />
     </>
   );
-}
+});
 
 // --- Pages ---
 
@@ -1597,33 +1609,35 @@ function HomePage({ dataVersion, onForceSync, onSuggestSyncActiveChange, tagColo
     }
   }, [dataVersion, filters.sort, debouncedSearch, fetchRepos]);
 
-  const updateRepoInState = (updatedRepo) => {
+  // Memoized handlers: without these, every RepoCard re-rendered on each
+  // keystroke / state change (memo below only helps with stable props)
+  const updateRepoInState = useCallback((updatedRepo) => {
     setRepos(currentRepos => currentRepos.map(r => r.id === updatedRepo.id ? updatedRepo : r));
-  };
+  }, []);
 
-  const handleMoveRepo = async (repoId, listId) => {
+  const handleMoveRepo = useCallback(async (repoId, listId) => {
     try {
       const res = await axios.post(`${API_BASE_URL}/api/repos/${repoId}/move`, { listId });
       updateRepoInState(res.data);
       fetchLists();
     } catch (e) { alert('Failed to move repo'); }
-  };
+  }, [updateRepoInState, fetchLists]);
 
-  const handleAddTag = async (repoId, tag) => {
+  const handleAddTag = useCallback(async (repoId, tag) => {
     try {
       const res = await axios.post(`${API_BASE_URL}/api/repos/${repoId}/tags`, { tag });
       updateRepoInState(res.data);
     } catch (e) { alert('Failed to add tag'); }
-  };
+  }, [updateRepoInState]);
 
-  const onDeleteTag = async (repoId, tag) => {
+  const onDeleteTag = useCallback(async (repoId, tag) => {
     try {
       const res = await axios.delete(`${API_BASE_URL}/api/repos/${repoId}/tags`, { data: { tag } });
       updateRepoInState(res.data);
     } catch (e) { alert('Failed to delete tag'); }
-  }
+  }, [updateRepoInState]);
 
-  const handleSuggestTags = async (repoId) => {
+  const handleSuggestTags = useCallback(async (repoId) => {
     try {
       const res = await axios.post(`${API_BASE_URL}/api/repos/${repoId}/suggest-tags`);
       updateRepoInState(res.data);
@@ -1631,9 +1645,9 @@ function HomePage({ dataVersion, onForceSync, onSuggestSyncActiveChange, tagColo
       alert('Failed to suggest new tags.');
       console.error('Failed to suggest tags', e);
     }
-  };
+  }, [updateRepoInState]);
 
-  const handleCreateList = async (listName) => {
+  const handleCreateList = useCallback(async (listName) => {
     if (!listName.trim()) return null;
     try {
       const res = await axios.post(`${API_BASE_URL}/api/lists`, { name: listName });
@@ -1643,28 +1657,28 @@ function HomePage({ dataVersion, onForceSync, onSuggestSyncActiveChange, tagColo
       showMessage(e.response?.data?.error || 'Failed to create list', 'Error', 'error');
       return null;
     }
-  };
+  }, [fetchLists, showMessage]);
 
-  const handleUnstar = async (repoId) => {
+  const handleUnstar = useCallback(async (repoId) => {
     try {
       await axios.delete(`${API_BASE_URL}/api/repos/${repoId}/star`);
       setRepos(currentRepos => currentRepos.filter(r => r.id !== repoId));
     } catch (e) {
       showMessage('Failed to unstar repo', 'Error', 'error');
     }
-  };
+  }, [showMessage]);
 
-  const handleListClick = (listId) => {
+  const handleListClick = useCallback((listId) => {
     setFilters(prev => ({ ...prev, listIds: [listId] }));
-  };
+  }, []);
 
   const handlePageChange = (event, value) => {
     fetchRepos(value, debouncedSearch, filters);
   };
 
-  const handleTagClick = (tag) => {
+  const handleTagClick = useCallback((tag) => {
     setSearchInput(tag);
-  };
+  }, []);
 
   return (
     <Container maxWidth="xl" sx={{ mt: 4, mb: 4 }}>
@@ -3783,6 +3797,14 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
   const [allTags, setAllTags] = useState([]);
   const [tagSearch, setTagSearch] = useState('');
 
+  // Tag Colors list: rendered only while searching (the full vocabulary is
+  // thousands of rows) and capped so typing stays instant
+  const visibleTags = useMemo(() => {
+    const q = tagSearch.trim().toLowerCase();
+    if (!q) return [];
+    return allTags.filter(t => t.toLowerCase().includes(q)).slice(0, 50);
+  }, [allTags, tagSearch]);
+
   // Derived: the current provider's model, from the per-provider map
   const selectedModel = selectedModels[selectedProvider] ?? '';
   const providerMeta = (providers || []).find(p => p.name === selectedProvider);
@@ -3830,9 +3852,11 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
           onTagColorsChange?.(res.data.tagColors);
         }
         
-        // Fetch all tags for color management
-        const tagsRes = await axios.get(`${API_BASE_URL}/api/tags`);
-        setAllTags(tagsRes.data);
+        // Tags load in the background - only the Tag Colors search needs
+        // them, and they must never block the dialog from opening
+        axios.get(`${API_BASE_URL}/api/tags`)
+          .then(res => setAllTags(res.data))
+          .catch(() => {});
       }
     } catch (error) {
       console.error('Failed to fetch providers', error);
@@ -4075,8 +4099,17 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
                 }}
               />
               <Box sx={{ maxHeight: 250, overflowY: 'auto', border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1 }}>
+                {!tagSearch.trim() ? (
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', p: 1 }}>
+                    Start typing to search your {allTags.length} tags — color changes apply instantly.
+                  </Typography>
+                ) : visibleTags.length === 0 ? (
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', p: 1 }}>
+                    No matching tags.
+                  </Typography>
+                ) : (
                 <Grid container spacing={1}>
-                  {allTags.filter(t => t.toLowerCase().includes(tagSearch.toLowerCase())).map(tag => (
+                  {visibleTags.map(tag => (
                     <Grid item xs={12} sm={6} key={tag}>
                       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', p: 0.5, bgcolor: 'action.hover', borderRadius: 1 }}>
                         <Typography variant="caption" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', mr: 1 }}>{tag}</Typography>
@@ -4106,6 +4139,12 @@ function SettingsDialog({ open, onClose, currentProvider: initialProvider, onPro
                     </Grid>
                   ))}
                 </Grid>
+                )}
+                {tagSearch.trim() && visibleTags.length === 50 && (
+                  <Typography variant="caption" color="text.secondary" sx={{ display: 'block', p: 1 }}>
+                    Showing first 50 matches — refine your search to see others.
+                  </Typography>
+                )}
               </Box>
             </Box>
 

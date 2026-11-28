@@ -529,13 +529,16 @@ class LmstudioProvider extends AIProvider {
 }
 
 // Is the LM Studio local server up? (drives the provider's status chip)
-async function probeLmstudio() {
+let lmstudioProbeCache = { at: 0, ok: false };
+async function probeLmstudio({ ttlMs = 30000 } = {}) {
+  if (Date.now() - lmstudioProbeCache.at < ttlMs) return lmstudioProbeCache.ok;
+  let ok = false;
   try {
     await axios.get(`${lmstudioBaseURL()}/models`, { timeout: 2500 });
-    return true;
-  } catch (e) {
-    return false;
-  }
+    ok = true;
+  } catch (e) { /* not running */ }
+  lmstudioProbeCache = { at: Date.now(), ok };
+  return ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -2347,6 +2350,10 @@ app.get('/api/ai/providers', ensureAuth, async (req, res) => {
     { name: 'opencode', kind: 'cli', displayName: 'OpenCode (CLI)', description: 'Uses your installed opencode CLI and its configured models - no API key needed' }
   ];
 
+  // Probes run in parallel and are cached (opencode for 5 min, lmstudio for
+  // 30 s), so the settings dialog never waits on CLI spawns or timeouts
+  const [opencodeProbe, lmstudioUp] = await Promise.all([detectOpencode(), probeLmstudio()]);
+
   const configuredKeys = {
     gemini: !!process.env.API_KEY,
     openai: !!process.env.OPENAI_API_KEY,
@@ -2355,8 +2362,8 @@ app.get('/api/ai/providers', ensureAuth, async (req, res) => {
     nvidia: !!process.env.NVIDIA_API_KEY,
     deepseek: !!process.env.DEEPSEEK_API_KEY,
     xiaomi: !!process.env.XIAOMI_API_KEY,
-    lmstudio: await probeLmstudio(),
-    opencode: (await detectOpencode()).installed
+    lmstudio: lmstudioUp,
+    opencode: opencodeProbe.installed
   };
 
   const enrichedProviders = providers.map(p => ({ ...p, configured: configuredKeys[p.name] }));
