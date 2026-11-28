@@ -367,6 +367,29 @@ require('./index.js');
     check('conversation gone after delete', !(after.data || []).some(c => c.id === convId));
   }
 
+  // --- Test 8: AI-Organize smoke (proposal generated, then discarded) ---
+  console.log('\nTest 8: AI-Organize smoke (proposal only, never applied)');
+  {
+    const start = await post('/api/ai/organize', { scope: 'all', maxRepos: 5 });
+    check('organize started', start.status === 200 || start.status === 202, `status=${start.status}`);
+    let state = null;
+    for (let i = 0; i < 120; i++) {
+      await new Promise(r => setTimeout(r, 2500));
+      state = (await get('/api/ai/organize/status')).data;
+      if (state && !state.isRunning) break;
+    }
+    check('organize settled without error',
+      !!(state && !state.isRunning && !state.error),
+      JSON.stringify((state && state.error) || 'still running'));
+    const proposed = (state && state.results) || [];
+    check('proposal produced valid list shapes',
+      proposed.length >= 1 && proposed.every(l => l.name && Array.isArray(l.repos)),
+      JSON.stringify(proposed.map(l => ({ n: l.name, r: (l.repos || []).length }))));
+    const covered = new Set(proposed.flatMap(l => (l.repos || []).map(r => r.id)));
+    check('proposal assigns the sampled repos', covered.size >= 1, `covered ${covered.size}`);
+    await post('/api/ai/organize/clear'); // never applied - zero data change
+  }
+
   // --- Test 6: restore original settings ---
   console.log('\nTest 6: restore original settings');
   {

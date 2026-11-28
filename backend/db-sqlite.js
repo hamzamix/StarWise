@@ -116,6 +116,18 @@ function buildSnapshot(state) {
   return snap;
 }
 
+// Conversational search: drop glue words so "which repo was the voxel game
+// engine one" becomes the meaningful tokens (voxel, game, engine)
+const SEARCH_STOPWORDS = new Set([
+  'the', 'was', 'were', 'which', 'what', 'when', 'where', 'who', 'how', 'why',
+  'and', 'for', 'with', 'from', 'that', 'this', 'these', 'those', 'you', 'your',
+  'my', 'our', 'has', 'have', 'had', 'does', 'did', 'can', 'could', 'would',
+  'should', 'will', 'just', 'find', 'show', 'open', 'look', 'need', 'want',
+  'one', 'two', 'three', 'first', 'second', 'third', 'last', 'list', 'repo',
+  'repos', 'repository', 'repositories', 'any', 'all', 'some', 'into', 'over',
+  'about', 'thing', 'things', 'called', 'name', 'named', 'please', 'tell'
+]);
+
 class SqliteStore {
   constructor(filePath) {
     this.filePath = filePath;
@@ -329,7 +341,7 @@ class SqliteStore {
   searchRepos(query, limit = 20) {
     const tokens = String(query).toLowerCase()
       .split(/[^a-z0-9+#._-]+/)
-      .filter(t => t.length >= 2)
+      .filter(t => t.length >= 2 && !SEARCH_STOPWORDS.has(t))
       .slice(0, 12);
     if (!tokens.length) return [];
 
@@ -367,9 +379,12 @@ class SqliteStore {
         score: row.rank
       });
     }
-    // Names matching the query outrank pure description/tag matches
-    const nameBoost = r => (tokens.some(t => (r.full_name || '').toLowerCase().includes(t)) ? 1 : 0);
-    results.sort((a, b) => nameBoost(b) - nameBoost(a) || (a.score - b.score));
+    // Modest boost for name matches - description/topic relevance (bm25)
+    // still dominates, so "voxel game engine" finds Luanti over repos whose
+    // name merely contains "game"
+    const nameBoost = r => tokens.reduce((n, t) => n + ((r.full_name || '').toLowerCase().includes(t) ? 1 : 0), 0);
+    const combined = r => (r.score || 0) - nameBoost(r) * 1.5;
+    results.sort((a, b) => combined(a) - combined(b));
     return results.slice(0, limit);
   }
 

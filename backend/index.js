@@ -424,16 +424,24 @@ class DeepseekProvider extends AIProvider {
     const params = {
       model: this.model,
       messages: [{ role: "user", content: prompt }],
-      // DeepSeek models default to thinking mode, where reasoning tokens
-      // consume max_tokens and can truncate JSON answers - keep thinking
-      // off for our structured tagging/organize prompts.
-      extra_body: { thinking: { type: 'disabled' } }
+      // Thinking mode OFF: reasoning tokens consume the output budget first
+      // and leave the answer empty. The documented body form
+      // `thinking: {type: "disabled"}` is silently ignored by the API -
+      // `reasoning_effort: "none"` is the form that actually works.
+      reasoning_effort: 'none'
     };
     if (opts.json) params.response_format = { type: 'json_object' };
     if (opts.maxTokens) params.max_tokens = opts.maxTokens;
 
     const response = await this.client.chat.completions.create(params);
-    return (response.choices[0].message.content || '').trim();
+    const message = response.choices[0].message;
+    const content = (message.content || '').trim();
+    if (!content) {
+      throw new Error(message.reasoning_content
+        ? 'model returned only reasoning and no answer (output budget spent on thinking)'
+        : 'model returned an empty response');
+    }
+    return content;
   }
 }
 
@@ -463,7 +471,14 @@ class XiaomiProvider extends AIProvider {
     if (opts.maxTokens) params.max_completion_tokens = opts.maxTokens;
 
     const response = await this.client.chat.completions.create(params);
-    return (response.choices[0].message.content || '').trim();
+    const message = response.choices[0].message;
+    const content = (message.content || '').trim();
+    if (!content) {
+      throw new Error(message.reasoning_content
+        ? 'model returned only reasoning and no answer (output budget spent on thinking)'
+        : 'model returned an empty response');
+    }
+    return content;
   }
 }
 
@@ -2607,6 +2622,9 @@ ${listNames.join(', ') || '(none)'}
 RECENT CONVERSATION:
 ${historyText}
 
+CURRENT MESSAGE FROM THE USER:
+${message}
+
 CANDIDATES (id | name | language | tags | lists | description):
 ${candidatesText}
 
@@ -2886,6 +2904,28 @@ let aiOrganizeState = {
   message: ''
 };
 
+// Extract the first balanced {...} block (models sometimes wrap JSON in prose
+// that contains other braces, which a greedy regex would swallow whole)
+function extractJsonBlock(text) {
+  const start = text.indexOf('{');
+  if (start === -1) return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (esc) { esc = false; continue; }
+    if (ch === '\\') { esc = true; continue; }
+    if (ch === '"') { inStr = !inStr; continue; }
+    if (!inStr) {
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) return text.slice(start, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
 const runAIOrganize = async (scope, maxRepos) => {
   aiOrganizeState = { isRunning: true, progress: 10, results: null, error: null, message: 'Fetching repositories...' };
   
@@ -2921,6 +2961,7 @@ Rules:
 - Create 5-12 lists with concise names (2-4 words)
 - Suggest a suitable hex color for each list
 - Group repos by domain/purpose, not just language
+- Output a single syntactically valid JSON object; separate every array element with a comma
 Return ONLY valid JSON in this exact format:
 {"lists": [{"name": "List Name", "color": "#hex", "repos": [id1, id2]}]}
 `;
@@ -2938,8 +2979,27 @@ Return ONLY valid JSON in this exact format:
     aiOrganizeState.progress = 90;
     aiOrganizeState.message = 'Processing AI response...';
 
-    rawText = rawText.replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '').trim();
-    const parsed = JSON.parse(rawText);
+    // Tolerant extraction: strip fences, take the balanced JSON block, and
+    // fall back to regex salvage so one bad comma never loses a whole batch
+    const cleaned = rawText.replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '').trim();
+    let parsed = null;
+    const block = extractJsonBlock(cleaned);
+    if (block) {
+      try { parsed = JSON.parse(block); } catch (e) { /* salvage below */ }
+    }
+    if (!parsed || !Array.isArray(parsed.lists)) {
+      const lists = [];
+      const salvage = /"name"\s*:\s*"([^"]+)"[\s\S]*?"repos"\s*:\s*\[([^\]]*)\]/g;
+      let m;
+      while ((m = salvage.exec(cleaned))) {
+        const ids = [...new Set((m[2].match(/\d+/g) || []).map(Number))];
+        if (ids.length) lists.push({ name: m[1], repos: ids });
+      }
+      if (lists.length) parsed = { lists };
+    }
+    if (!parsed || !Array.isArray(parsed.lists)) {
+      throw new Error('could not parse any lists from the organize response');
+    }
 
     const enrichedLists = (parsed.lists || []).map(list => ({
       name: list.name,
