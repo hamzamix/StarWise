@@ -14,7 +14,15 @@ StarWise now has an automatic database migration system that safely handles sche
 
 ## Versions
 
-### v1.6.0 (Current)
+### v1.7.0 (Current)
+- **Added**: Discover tab - trending GitHub repos + AI-curated picks with
+  one-line reasons, based on an interest profile (languages, tags, lists)
+  built from your collection. Star straight from the card (adds to your
+  collection), "not interested" feedback hides repos from future results,
+  results cached 6h with a manual Refresh. Schema: `discover_cache`,
+  `discover_feedback` (schema v1.7.0).
+
+### v1.6.0
 - **Added**: AI chat - a conversational repository finder (floating button +
   drawer). FTS5 search index over names/descriptions/tags/list names plus the
   configured AI provider answer questions like "which repo was the voxel

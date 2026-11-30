@@ -1465,6 +1465,203 @@ const RepoCard = React.memo(function RepoCard({ repo, lists, onMoveRepo, onAddTa
 
 // --- Pages ---
 
+// Discover: trending GitHub repos + AI-curated picks based on the collection
+function DiscoverPage({ showMessage, onRepoAdded }) {
+  const [data, setData] = useState({ trending: [], foryou: [], profile: null });
+  const [fetchedAt, setFetchedAt] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState(null);
+  const [language, setLanguage] = useState('');
+  const [topic, setTopic] = useState('');
+  const [hidden, setHidden] = useState(new Set()); // locally hidden this session
+  const [starred, setStarred] = useState(new Set()); // starred from Discover
+
+  const load = async (refresh = false) => {
+    refresh ? setRefreshing(true) : setLoading(true);
+    setError(null);
+    try {
+      const res = refresh
+        ? await axios.post(`${API_BASE_URL}/api/discover/refresh`)
+        : await axios.get(`${API_BASE_URL}/api/discover`);
+      setData({
+        trending: res.data.trending || [],
+        foryou: res.data.foryou || [],
+        profile: res.data.profile || null
+      });
+      setFetchedAt(res.data.fetchedAt || null);
+    } catch (e) {
+      setError(e.response?.data?.error || 'Failed to load discoveries');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => { load(); }, []);
+
+  // Filter chips narrow the results client-side
+  const passes = (c) =>
+    (!language || c.language === language) &&
+    (!topic || (c.topics || []).some(t => t.toLowerCase() === topic.toLowerCase())) &&
+    !hidden.has(c.full_name);
+
+  const languages = useMemo(() => {
+    const counts = {};
+    for (const c of [...data.trending, ...data.foryou]) {
+      if (c.language) counts[c.language] = (counts[c.language] || 0) + 1;
+    }
+    return Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name]) => name);
+  }, [data.trending, data.foryou]);
+
+  const topics = useMemo(() => {
+    const counts = {};
+    for (const c of [...data.trending, ...data.foryou]) {
+      for (const t of c.topics || []) counts[t] = (counts[t] || 0) + 1;
+    }
+    return Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name]) => name);
+  }, [data.trending, data.foryou]);
+
+  const starRepo = async (c) => {
+    try {
+      await axios.post(`${API_BASE_URL}/api/discover/star`, { candidate: c });
+      setStarred(prev => new Set(prev).add(c.full_name));
+      showMessage?.(`Starred ${c.full_name} - it now appears in your collection`, 'Starred', 'success');
+      onRepoAdded?.();
+    } catch (e) {
+      showMessage?.(e.response?.data?.error || 'Failed to star repository', 'Error', 'error');
+    }
+  };
+
+  const hideRepo = async (c) => {
+    setHidden(prev => new Set(prev).add(c.full_name));
+    try {
+      await axios.post(`${API_BASE_URL}/api/discover/feedback`, { full_name: c.full_name, action: 'hide' });
+      showMessage?.(`Hidden ${c.full_name} from discovery`, 'Hidden', 'info');
+    } catch (e) {
+      showMessage?.('Failed to save preference', 'Error', 'error');
+    }
+  };
+
+  const DiscoverCard = ({ c }) => (
+    <Card variant="outlined" sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
+      <CardContent sx={{ flex: 1, pb: 1 }}>
+        <Link href={c.html_url} target="_blank" rel="noopener" variant="subtitle2" underline="hover">
+          {c.full_name}
+        </Link>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+          {c.description || 'No description'}
+        </Typography>
+        <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mb: 1 }}>
+          {c.language && <Chip size="small" label={c.language} sx={{ height: 20, fontSize: '0.65rem' }} />}
+          <Chip size="small" label={`★ ${c.stargazers_count}`} sx={{ height: 20, fontSize: '0.65rem' }} />
+          {(c.topics || []).slice(0, 3).map(t => (
+            <Chip key={t} size="small" label={t} variant="outlined" sx={{ height: 20, fontSize: '0.65rem' }} />
+          ))}
+        </Stack>
+        {c.reason && (
+          <Typography variant="caption" sx={{ display: 'block', fontStyle: 'italic', color: 'text.secondary' }}>
+            💡 {c.reason}
+          </Typography>
+        )}
+      </CardContent>
+      <CardActions sx={{ pt: 0, justifyContent: 'space-between' }}>
+        <Button
+          size="small"
+          variant={starred.has(c.full_name) ? 'outlined' : 'contained'}
+          startIcon={starred.has(c.full_name) ? <StarIcon /> : <StarBorderIcon />}
+          disabled={starred.has(c.full_name)}
+          onClick={() => starRepo(c)}
+        >
+          {starred.has(c.full_name) ? 'Starred' : 'Star'}
+        </Button>
+        <Button size="small" color="inherit" startIcon={<ClearIcon />} onClick={() => hideRepo(c)}>
+          Not interested
+        </Button>
+      </CardActions>
+    </Card>
+  );
+
+  const Section = ({ title, items, icon }) => (
+    <Box sx={{ mb: 4 }}>
+      <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 2 }}>
+        {icon}
+        <Typography variant="h6">{title}</Typography>
+        <Typography variant="caption" color="text.secondary">({items.length})</Typography>
+      </Stack>
+      {items.length === 0 ? (
+        <Typography variant="body2" color="text.secondary">Nothing to show right now.</Typography>
+      ) : (
+        <Grid container spacing={2}>
+          {items.map(c => (
+            <Grid item xs={12} sm={6} md={4} key={c.id}>
+              <DiscoverCard c={c} />
+            </Grid>
+          ))}
+        </Grid>
+      )}
+    </Box>
+  );
+
+  return (
+    <Container maxWidth="xl" sx={{ mt: 4, mb: 4 }}>
+      <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 1 }}>
+        <Typography variant="h5">Discover</Typography>
+        <Button
+          variant="outlined"
+          startIcon={<SyncIcon />}
+          disabled={refreshing}
+          onClick={() => load(true)}
+        >
+          {refreshing ? 'Refreshing…' : 'Refresh'}
+        </Button>
+      </Box>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 2 }}>
+        Trending and recommended repositories based on your collection
+        {fetchedAt ? ` · updated ${new Date(fetchedAt).toLocaleString()}` : ''}
+      </Typography>
+
+      {(languages.length > 0 || topics.length > 0) && (
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ mb: 3 }}>
+          {languages.map(l => (
+            <Chip
+              key={`l-${l}`}
+              label={l}
+              size="small"
+              color={language === l ? 'primary' : 'default'}
+              variant={language === l ? 'filled' : 'outlined'}
+              onClick={() => setLanguage(language === l ? '' : l)}
+            />
+          ))}
+          {topics.map(t => (
+            <Chip
+              key={`t-${t}`}
+              label={`#${t}`}
+              size="small"
+              color={topic === t ? 'primary' : 'default'}
+              variant={topic === t ? 'filled' : 'outlined'}
+              onClick={() => setTopic(topic === t ? '' : t)}
+            />
+          ))}
+        </Stack>
+      )}
+
+      {loading ? (
+        <Box sx={{ display: 'flex', justifyContent: 'center', p: 4 }}><CircularProgress /></Box>
+      ) : error ? (
+        <Alert severity="error" action={<Button color="inherit" size="small" onClick={() => load(true)}>Retry</Button>}>
+          {error}
+        </Alert>
+      ) : (
+        <>
+          <Section title="Picked for you" items={data.foryou.filter(passes)} icon={<AutoAwesomeIcon color="primary" />} />
+          <Section title="Trending now" items={data.trending.filter(passes)} icon={<StarIcon color="primary" />} />
+        </>
+      )}
+    </Container>
+  );
+}
+
 function HomePage({ dataVersion, onForceSync, onSuggestSyncActiveChange, tagColors, showMessage, showConfirm }) {
   const [repos, setRepos] = useState([]);
   const [lists, setLists] = useState([]);
@@ -4524,7 +4721,7 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
 
 
   // Version management state - use injected version from build time
-  const [currentVersion] = useState(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.6.0');
+  const [currentVersion] = useState(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.7.0');
   const [hasUpdate, setHasUpdate] = useState(false);
   const [latestVersion, setLatestVersion] = useState(null);
 
@@ -4851,6 +5048,7 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
             <img src="/logo.png" alt="Starwise Logo" style={{ width: 28, height: 28 }} />
             <Typography variant="h6" component="div" sx={{ fontWeight: 700 }}>Starwise</Typography>
             <Button color={page === 'home' ? 'primary' : 'inherit'} onClick={() => setPage('home')}>Home</Button>
+            <Button color={page === 'discover' ? 'primary' : 'inherit'} onClick={() => setPage('discover')}>Discover</Button>
             <Button color={page === 'lists' ? 'primary' : 'inherit'} onClick={() => setPage('lists')}>Lists</Button>
             <Button color={page === 'backups' ? 'primary' : 'inherit'} onClick={() => setPage('backups')}>Backups</Button>
             <Button color={page === 'analytics' ? 'primary' : 'inherit'} onClick={() => setPage('analytics')}>Insights</Button>
@@ -5019,6 +5217,7 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
       <Toolbar />
       <main>
         {page === 'home' && <HomePage dataVersion={dataVersion} onForceSync={fetchStarsAndTags} onSuggestSyncActiveChange={setIsActiveSort} tagColors={tagColors} showMessage={showMessage} showConfirm={showConfirm} />}
+        {page === 'discover' && <DiscoverPage showMessage={showMessage} onRepoAdded={() => setDataVersion(v => v + 1)} />}
         {page === 'lists' && <ListsPage dataVersion={dataVersion} onForceSync={fetchStarsAndTags} onSuggestSyncActiveChange={setIsActiveSort} tagColors={tagColors} showMessage={showMessage} showConfirm={showConfirm} />}
         {page === 'backups' && <BackupsPage showMessage={showMessage} showConfirm={showConfirm} lists={lists} />}
         {page === 'analytics' && <AnalyticsDashboard />}

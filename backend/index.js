@@ -15,6 +15,7 @@ const { spawn } = require('child_process');
 const os = require('os');
 const DatabaseMigrations = require('./migrations');
 const { SqliteStore, SCHEMA_VERSION: SQL_SCHEMA_VERSION, inspectBackup } = require('./db-sqlite');
+const { buildInterestProfile, scoreCandidates, fallbackReason, buildCuratePrompt, parseCurateResponse } = require('./discover');
 
 
 // --- Environment Variable Check ---
@@ -2748,6 +2749,217 @@ app.get('/api/chat/conversations/:id', ensureAuth, (req, res) => {
 
 app.delete('/api/chat/conversations/:id', ensureAuth, (req, res) => {
   store.deleteConversation(String(req.params.id));
+  res.json({ success: true });
+});
+
+// ---------------------------------------------------------------------------
+// Discovery: trending + picks for you ---------------------------------------
+// Candidates come from the GitHub Search API through the user's OAuth token;
+// ranking is deterministic (interest profile overlap + stars + velocity) and
+// an optional AI pass adds one-line reasons. Results are cached for 6 h.
+// ---------------------------------------------------------------------------
+
+const DISCOVER_TTL_MS = 6 * 60 * 60 * 1000;
+
+function githubSearch(accessToken, query, sort) {
+  return axios.get('https://api.github.com/search/repositories', {
+    params: { q: query, sort: sort || 'stars', order: 'desc', per_page: 20 },
+    headers: {
+      'Authorization': `token ${accessToken}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'StarWise'
+    },
+    timeout: 20000
+  });
+}
+
+async function buildDiscoverPayload(accessToken) {
+  const profile = buildInterestProfile(db);
+  const hidden = new Set((store.discoverFeedbackAll() || []).map(n => n.toLowerCase()));
+  const starredNames = new Set((db.starredRepos || []).map(r => r.full_name.toLowerCase()));
+  const starredIds = new Set((db.starredRepos || []).map(r => r.id));
+
+  const iso = days => new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+  const queries = {
+    trending: [
+      `created:>=${iso(30)} stars:>=100`,       // new & rising
+      `pushed:>=${iso(7)} stars:>=1000`         // hot this week
+    ],
+    foryou: [
+      ...profile.languages.slice(0, 3).map(l => `language:${l.name} stars:>=200`),
+      ...profile.tags.slice(0, 4).map(t => `${t.name} in:name,description,readme stars:>=200`)
+    ]
+  };
+
+  const runSection = async (section, qs) => {
+    const results = [];
+    for (const q of qs) {
+      try {
+        const res = await githubSearch(accessToken, q);
+        results.push(...(res.data.items || []));
+      } catch (e) {
+        console.error(`[Discover] query failed (${q}):`, e.response?.status || e.message);
+      }
+    }
+    // dedupe + drop what the user already has or hid
+    const seen = new Set();
+    const candidates = [];
+    for (const item of results) {
+      if (!item || seen.has(item.id) || starredIds.has(item.id)) continue;
+      if (starredNames.has(item.full_name.toLowerCase()) || hidden.has(item.full_name.toLowerCase())) continue;
+      seen.add(item.id);
+      candidates.push({
+        id: item.id,
+        full_name: item.full_name,
+        html_url: item.html_url,
+        description: item.description || '',
+        language: item.language || null,
+        stargazers_count: item.stargazers_count || 0,
+        forks_count: item.forks_count || 0,
+        topics: item.topics || [],
+        owner: item.owner ? { login: item.owner.login, avatar_url: item.owner.avatar_url } : null,
+        created_at: item.created_at,
+        pushed_at: item.pushed_at
+      });
+    }
+    return scoreCandidates(candidates, profile).slice(0, 20);
+  };
+
+  const trending = await runSection('trending', queries.trending);
+  const foryou = await runSection('foryou', queries.foryou);
+
+  // One AI pass over the union: curate picks + one-line reasons. Falls back
+  // to deterministic reasons when the model is unavailable or misbehaves.
+  const union = [...trending, ...foryou].filter((c, i, arr) => arr.findIndex(x => x.id === c.id) === i).slice(0, 30);
+  let reasons = new Map();
+  if (union.length) {
+    try {
+      const providerName = db.settings?.aiProvider || process.env.DEFAULT_AI_PROVIDER || 'deepseek';
+      const provider = createAIProvider(providerName, resolveModel(providerName));
+      const raw = await provider.complete(buildCuratePrompt(profile, union), { json: true, maxTokens: 2000 });
+      reasons = parseCurateResponse(raw);
+    } catch (error) {
+      console.error('[Discover] AI curation unavailable:', error.message || error);
+    }
+  }
+  const withReasons = list => list.map(c => ({ ...c, reason: reasons.get(c.id) || fallbackReason(c) }));
+
+  return {
+    trending: withReasons(trending),
+    foryou: withReasons(foryou),
+    profile,
+    hidden: store.discoverFeedbackAll()
+  };
+}
+
+// Cached discovery payload (?refresh=1 forces a refetch). Hidden ("not
+// interested") feedback is applied at serve time so it takes effect
+// immediately, even on cache hits.
+const serveDiscover = (payload, fetchedAt, cached, stale) => {
+  const hidden = new Set(store.discoverFeedbackAll());
+  const filterHidden = list => (list || []).filter(c => !hidden.has(c.full_name));
+  return {
+    trending: filterHidden(payload.trending),
+    foryou: filterHidden(payload.foryou),
+    profile: payload.profile,
+    hidden: [...hidden],
+    fetchedAt,
+    cached,
+    ...(stale ? { stale: true } : {})
+  };
+};
+
+app.get('/api/discover', ensureAuth, async (req, res) => {
+  try {
+    const cached = store.discoverCacheGet('discover');
+    if (cached && req.query.refresh !== '1' &&
+        Date.now() - new Date(cached.fetchedAt).getTime() < DISCOVER_TTL_MS) {
+      return res.json(serveDiscover(cached.payload, cached.fetchedAt, true, false));
+    }
+    const payload = await buildDiscoverPayload(req.user.accessToken);
+    store.discoverCacheSet('discover', payload);
+    res.json(serveDiscover(payload, new Date().toISOString(), false, false));
+  } catch (error) {
+    // Stale cache beats an error page
+    const cached = store.discoverCacheGet('discover');
+    if (cached) {
+      return res.json(serveDiscover(cached.payload, cached.fetchedAt, true, true));
+    }
+    console.error('[Discover] failed:', error.message || error);
+    res.status(502).json({ error: `Discovery failed: ${error.message}` });
+  }
+});
+
+// Force refresh (the UI's Refresh button)
+app.post('/api/discover/refresh', ensureAuth, async (req, res) => {
+  try {
+    const payload = await buildDiscoverPayload(req.user.accessToken);
+    store.discoverCacheSet('discover', payload);
+    res.json(serveDiscover(payload, new Date().toISOString(), false, false));
+  } catch (error) {
+    console.error('[Discover] refresh failed:', error.message || error);
+    res.status(502).json({ error: `Discovery refresh failed: ${error.message}` });
+  }
+});
+
+// Star from Discover: stars on GitHub AND adds the repo to the collection
+app.post('/api/discover/star', ensureAuth, async (req, res) => {
+  const candidate = req.body && req.body.candidate;
+  if (!candidate || !candidate.full_name || !candidate.id) {
+    return res.status(400).json({ error: 'candidate with id and full_name is required' });
+  }
+  try {
+    const githubApi = axios.create({
+      baseURL: 'https://api.github.com',
+      headers: {
+        'Authorization': 'token ' + req.user.accessToken,
+        'X-GitHub-Api-Version': '2022-11-28'
+      }
+    });
+    await githubApi.put(`/user/starred/${candidate.full_name}`);
+
+    if (!db.starredRepos.some(r => r.id === candidate.id)) {
+      db.starredRepos.push({
+        id: candidate.id,
+        full_name: candidate.full_name,
+        html_url: candidate.html_url,
+        description: candidate.description || null,
+        stargazers_count: candidate.stargazers_count || 0,
+        forks_count: candidate.forks_count || 0,
+        language: candidate.language || null,
+        fork: false,
+        owner: candidate.owner || null,
+        starred_at: new Date().toISOString(),
+        updated_at: candidate.pushed_at || new Date().toISOString(),
+        aiTags: [],
+        aiTagsGenerated: false,
+        userTags: [],
+        listIds: [],
+        topics: candidate.topics || [],
+        private: false,
+        is_template: false,
+        default_branch: 'main',
+        backup: {
+          status: 'none', lastBackup: null, backupCount: 0,
+          latestBackupPath: null, latestVersionId: null, fileSize: null,
+          lastError: null, versions: [], scheduledUpdates: false, updateInterval: 24
+        }
+      });
+      await saveDb();
+    }
+    res.json({ success: true, message: `Starred ${candidate.full_name}` });
+  } catch (error) {
+    console.error('[Discover] star failed:', error.message || error);
+    res.status(502).json({ error: `Failed to star ${candidate.full_name}: ${error.message}` });
+  }
+});
+
+// "Not interested" feedback: hidden from all future discovery results
+app.post('/api/discover/feedback', ensureAuth, async (req, res) => {
+  const { full_name: fullName, action } = req.body || {};
+  if (!fullName) return res.status(400).json({ error: 'full_name is required' });
+  if (action === 'hide') store.discoverFeedbackHide(fullName);
+  else store.discoverFeedbackShow(fullName);
   res.json({ success: true });
 });
 

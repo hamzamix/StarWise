@@ -25,7 +25,7 @@
 const Database = require('better-sqlite3');
 const fs = require('fs');
 
-const SCHEMA_VERSION = '1.6.0';
+const SCHEMA_VERSION = '1.7.0';
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -72,6 +72,16 @@ CREATE TABLE IF NOT EXISTS unstar_history (
   repo_id INTEGER,
   unstarred_at TEXT,
   unstar_type TEXT
+);
+CREATE TABLE IF NOT EXISTS discover_cache (
+  key TEXT PRIMARY KEY,
+  payload_json TEXT NOT NULL,
+  fetched_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS discover_feedback (
+  full_name TEXT PRIMARY KEY,
+  action TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS chat_conversations (
   id TEXT PRIMARY KEY,
@@ -426,6 +436,41 @@ class SqliteStore {
   deleteConversation(id) {
     this.db.prepare('DELETE FROM chat_messages WHERE conversation_id = ?').run(id);
     this.db.prepare('DELETE FROM chat_conversations WHERE id = ?').run(id);
+  }
+
+  // --- discovery cache & feedback -----------------------------------------
+
+  discoverCacheGet(key) {
+    const row = this.db.prepare('SELECT payload_json, fetched_at FROM discover_cache WHERE key = ?').get(key);
+    if (!row) return null;
+    return { payload: JSON.parse(row.payload_json), fetchedAt: row.fetched_at };
+  }
+
+  discoverCacheSet(key, payload) {
+    this.db.prepare(
+      `INSERT INTO discover_cache (key, payload_json, fetched_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET payload_json = excluded.payload_json, fetched_at = excluded.fetched_at`
+    ).run(key, JSON.stringify(payload), new Date().toISOString());
+  }
+
+  discoverCacheClear() {
+    this.db.prepare('DELETE FROM discover_cache').run();
+  }
+
+  /** full_names the user marked "not interested" (hidden from discovery). */
+  discoverFeedbackAll() {
+    return this.db.prepare('SELECT full_name FROM discover_feedback').all().map(r => r.full_name);
+  }
+
+  discoverFeedbackHide(fullName) {
+    this.db.prepare(
+      `INSERT INTO discover_feedback (full_name, action, created_at) VALUES (?, 'hide', ?)
+       ON CONFLICT(full_name) DO UPDATE SET action = 'hide'`
+    ).run(fullName, new Date().toISOString());
+  }
+
+  discoverFeedbackShow(fullName) {
+    this.db.prepare('DELETE FROM discover_feedback WHERE full_name = ?').run(fullName);
   }
 
   // --- internal writers -------------------------------------------------

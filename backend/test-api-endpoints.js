@@ -390,6 +390,42 @@ require('./index.js');
     await post('/api/ai/organize/clear'); // never applied - zero data change
   }
 
+  // --- Test 9: Discovery API (trending + picks + feedback) ---
+  console.log('\nTest 9: Discovery API');
+  {
+    const d1 = await get('/api/discover');
+    check('discover returns both sections',
+      d1.status === 200 && Array.isArray(d1.data?.trending) && Array.isArray(d1.data?.foryou),
+      `status=${d1.status}`);
+    check('discover reports the interest profile',
+      d1.data?.profile && Array.isArray(d1.data.profile.languages) && Array.isArray(d1.data.profile.tags),
+      JSON.stringify(d1.data?.profile || null).slice(0, 120));
+    const all = [...(d1.data?.trending || []), ...(d1.data?.foryou || [])];
+    check('every candidate carries a reason line',
+      all.every(c => typeof c.reason === 'string' && c.reason.length > 0),
+      JSON.stringify(all.map(c => c.reason).slice(0, 3)));
+
+    // second call is served from the 6h cache
+    const d2 = await get('/api/discover');
+    check('second call served from cache', d2.data?.cached === true, JSON.stringify(d2.data?.cached));
+
+    // "not interested" round-trip: hidden list updates and the name is gone
+    const HIDE = 'test/discovery-hidden-repo';
+    const hide = await post('/api/discover/feedback', { full_name: HIDE, action: 'hide' });
+    check('not-interested feedback accepted', hide.status === 200 && hide.data?.success === true);
+    const d3 = await get('/api/discover');
+    check('hidden name appears in the hidden list', (d3.data?.hidden || []).includes(HIDE),
+      JSON.stringify(d3.data?.hidden || []));
+    check('hidden name absent from results',
+      ![...(d3.data?.trending || []), ...(d3.data?.foryou || [])].some(c => c.full_name === HIDE));
+    const show = await post('/api/discover/feedback', { full_name: HIDE, action: 'show' });
+    check('feedback removable (show again)', show.status === 200 && show.data?.success === true);
+
+    // star validation
+    const starBad = await post('/api/discover/star', {});
+    check('star without candidate rejected', starBad.status === 400, `status=${starBad.status}`);
+  }
+
   // --- Test 6: restore original settings ---
   console.log('\nTest 6: restore original settings');
   {
