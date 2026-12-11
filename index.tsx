@@ -14,7 +14,6 @@ import {
 
 import GitHubIcon from '@mui/icons-material/GitHub';
 import AddIcon from '@mui/icons-material/Add';
-import BookmarkBorderIcon from '@mui/icons-material/BookmarkBorder';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import DehazeIcon from '@mui/icons-material/Dehaze';
 import SearchIcon from '@mui/icons-material/Search';
@@ -1125,21 +1124,21 @@ const RepoCard = React.memo(function RepoCard({ repo, lists, onMoveRepo, onAddTa
     <>
       <Card variant="outlined" sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
         <CardContent sx={{ flexGrow: 1, display: 'flex', flexDirection: 'column' }}>
-          <Stack direction="row" spacing={2} alignItems="flex-start">
-            <Avatar src={repo.owner.avatar_url} alt={repo.owner.login} />
+          <Stack direction="row" spacing={1.5} alignItems="flex-start">
+            <Avatar src={repo.owner.avatar_url} alt={repo.owner.login} sx={{ width: 32, height: 32, fontSize: 14, flexShrink: 0, mt: 0.25 }} />
             <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-              <Typography variant="h6" component="div">
+              <Typography variant="subtitle1" component="div" fontWeight={700} sx={{ lineHeight: 1.3 }}>
                 <Link href={repo.html_url} target="_blank" rel="noopener noreferrer" color="inherit" underline="hover">
                   {repo.full_name}
                 </Link>
               </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+              <Typography variant="caption" color="text.secondary" sx={{ mt: 0.25, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', fontSize: '0.78rem' }}>
                 {repo.description}
               </Typography>
             </Box>
           </Stack>
 
-          <Stack direction="row" alignItems="center" sx={{ flexWrap: 'wrap', gap: 2, mt: 2, color: 'text.secondary', fontSize: '0.875rem' }}>
+          <Stack direction="row" alignItems="center" sx={{ flexWrap: 'wrap', gap: 1, mt: 1.5, color: 'text.secondary', fontSize: '0.8rem' }}>
             {repo.language && (
               <Stack direction="row" alignItems="center" spacing={0.5}>
                 <Box sx={{ width: 10, height: 10, borderRadius: '50%', backgroundColor: getLanguageColor(repo.language) }} />
@@ -1172,7 +1171,7 @@ const RepoCard = React.memo(function RepoCard({ repo, lists, onMoveRepo, onAddTa
             {isFetchingRelease && <CircularProgress size={12} />}
           </Stack>
 
-          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 2 }}>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 1.5 }}>
             {/* List Badges */}
             {repo.listIds && repo.listIds.length > 0 && (
               <>
@@ -1263,57 +1262,29 @@ const RepoCard = React.memo(function RepoCard({ repo, lists, onMoveRepo, onAddTa
               />
             ))}
           </Box>
-          <Box sx={{ mt: 2 }}>
-            <Typography variant="body2" color="text.secondary" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1, fontWeight: 'medium' }}>
-              <BookmarkBorderIcon fontSize="small" /> Your Tags
-            </Typography>
-            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
-              {(repo.userTags || []).map(tag => (
-                <Chip
-                  key={`user-${tag}`}
-                  label={tag}
-                  size="small"
-                  onDelete={() => onDeleteTag(repo.id, tag)}
-                  onClick={() => onTagClick(tag)}
-                  sx={{ 
-                    cursor: 'pointer',
-                    borderColor: tagColors?.[tag] || 'primary.main',
-                    color: tagColors?.[tag] ? '#000' : 'primary.main',
-                    '& .MuiChip-deleteIcon': { color: tagColors?.[tag] || 'primary.main' }
-                  }}
-                  variant="outlined"
-                />
-              ))}
-            </Box>
-          </Box>
 
           <Box sx={{ flexGrow: 1 }} />
 
-          <Stack direction="row" spacing={1} sx={{ mt: 3 }}>
+          <Box sx={{ mt: 2 }}>
             <TextField
-              placeholder="Add a tag..."
+              placeholder="Add tag + Enter"
               size="small"
               variant="outlined"
               value={newTag}
               onChange={(e) => setNewTag(e.target.value)}
               onKeyPress={(e) => e.key === 'Enter' && handleAddTag()}
               fullWidth
+              sx={{ '& .MuiOutlinedInput-input': { py: 0.25, fontSize: '0.8rem' } }}
             />
-            <Button onClick={handleAddTag} variant="outlined" size="small" sx={theme => ({ flexShrink: 0, ...cardActionButtonStyle(theme) })}>Add</Button>
-          </Stack>
+          </Box>
         </CardContent>
-        <Divider />
-        <CardActions sx={{ px: 2, py: 1.5, justifyContent: 'space-between', backgroundColor: 'action.hover' }}>
+        <CardActions sx={{ px: 1.5, py: 1, justifyContent: 'space-between', backgroundColor: 'action.hover' }}>
           <Stack direction="row" spacing={1}>
             <Tooltip title="UNSTAR REPOSITORY">
               <IconButton
                 onClick={handleUnstar}
                 color="error"
-                sx={theme => ({
-                  ...cardActionButtonStyle(theme),
-                  border: `1px solid ${theme.palette.divider}`,
-                  borderRadius: 1
-                })}
+                size="small"
               >
                 <StarBorderIcon />
               </IconButton>
@@ -1323,11 +1294,7 @@ const RepoCard = React.memo(function RepoCard({ repo, lists, onMoveRepo, onAddTa
                 <IconButton
                   onClick={handleSuggestTags}
                   disabled={isSuggesting}
-                  sx={theme => ({
-                    ...cardActionButtonStyle(theme),
-                    border: `1px solid ${theme.palette.divider}`,
-                    borderRadius: 1
-                  })}
+                  size="small"
                 >
                   {isSuggesting ? <CircularProgress size={16} color="inherit" /> : <AutoAwesomeIcon />}
                 </IconButton>
@@ -1338,11 +1305,7 @@ const RepoCard = React.memo(function RepoCard({ repo, lists, onMoveRepo, onAddTa
             <Tooltip title="READ README">
               <IconButton
                 onClick={() => setReadmeOpen(true)}
-                sx={theme => ({
-                  ...cardActionButtonStyle(theme),
-                  border: `1px solid ${theme.palette.divider}`,
-                  borderRadius: 1
-                })}
+                size="small"
               >
                 <MenuBookIcon />
               </IconButton>
@@ -1350,11 +1313,7 @@ const RepoCard = React.memo(function RepoCard({ repo, lists, onMoveRepo, onAddTa
             <Tooltip title="MANAGE LISTS">
               <IconButton
                 onClick={(e) => setListMenuAnchor(e.currentTarget)}
-                sx={theme => ({
-                  ...cardActionButtonStyle(theme),
-                  border: `1px solid ${theme.palette.divider}`,
-                  borderRadius: 1
-                })}
+                size="small"
               >
                 <DehazeIcon />
               </IconButton>
@@ -1374,11 +1333,7 @@ const RepoCard = React.memo(function RepoCard({ repo, lists, onMoveRepo, onAddTa
                 color={getBackupButtonColor()}
                 onClick={handleBackup}
                 disabled={isBackingUp}
-                sx={theme => ({
-                  ...cardActionButtonStyle(theme),
-                  border: `1px solid ${theme.palette.divider}`,
-                  borderRadius: 1
-                })}
+                size="small"
               >
                 {getBackupButtonIcon()}
               </IconButton>
@@ -1932,7 +1887,7 @@ function HomePage({ dataVersion, onForceSync, onSuggestSyncActiveChange, tagColo
 
       {!loading && (
         <>
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: '1fr 1fr 1fr' }, gap: 3 }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: '1fr 1fr 1fr', lg: '1fr 1fr 1fr 1fr' }, gap: 2 }}>
             {repos.map(repo => (
               <RepoCard key={repo.id} repo={repo} lists={lists} onMoveRepo={handleMoveRepo} onAddTag={handleAddTag} onDeleteTag={onDeleteTag} onSuggestTags={handleSuggestTags} onCreateList={handleCreateList} onTagClick={handleTagClick} onUpdateRepo={updateRepoInState} onUnstar={handleUnstar} onListClick={handleListClick} tagColors={tagColors} showMessage={showMessage} showConfirm={showConfirm} />
             ))}
@@ -2692,7 +2647,7 @@ function ListsPage({ dataVersion, onForceSync, onSuggestSyncActiveChange, tagCol
                     </Typography>
                   </Paper>
                 ) : (
-                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 3 }}>
+                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: '1fr 1fr 1fr', lg: '1fr 1fr 1fr 1fr' }, gap: 2 }}>
                     {repos.map(repo => (
                       <RepoCard 
                         key={repo.id} 
