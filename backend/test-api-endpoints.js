@@ -426,6 +426,72 @@ require('./index.js');
     check('star without candidate rejected', starBad.status === 400, `status=${starBad.status}`);
   }
 
+  // --- Test 10: analytics summary (legacy + new Insights stats) ---
+  console.log('\nTest 10: GET /api/analytics/summary + /activity');
+  {
+    const a = await get('/api/analytics/summary');
+    check('summary returns 200', a.status === 200, `status=${a.status}`);
+    const d = a.data || {};
+
+    // Legacy fields the old dashboard consumed
+    check('legacy: totalStars is a number', typeof d.totalStars === 'number', String(d.totalStars));
+    check('legacy: topLanguages array', Array.isArray(d.topLanguages));
+    check('legacy: activityTrend array', Array.isArray(d.activityTrend));
+    check('legacy: topTags array', Array.isArray(d.topTags));
+
+    // New: collection health
+    const h = d.health;
+    check('health: present with 4 counts',
+      h && ['total', 'tagged', 'listed', 'backedUp'].every(k => Number.isFinite(h[k])),
+      JSON.stringify(h || null));
+    check('health.total matches totalStars', h && h.total === d.totalStars,
+      `health=${h?.total} stars=${d.totalStars}`);
+    check('health: counts never exceed total',
+      h && h.tagged <= h.total && h.listed <= h.total && h.backedUp <= h.total,
+      JSON.stringify(h || null));
+
+    // New: lists breakdown
+    const lb = d.listsBreakdown;
+    check('listsBreakdown: counts present',
+      lb && Number.isFinite(lb.total) && Number.isFinite(lb.aiCount) && Number.isFinite(lb.manualCount),
+      JSON.stringify(lb || null));
+    check('listsBreakdown: ai + manual = total',
+      lb && lb.aiCount + lb.manualCount === lb.total,
+      `ai=${lb?.aiCount} manual=${lb?.manualCount} total=${lb?.total}`);
+    check('listsBreakdown: top array with size + flag',
+      Array.isArray(lb?.top) && lb.top.every(l => typeof l.name === 'string' &&
+        Number.isFinite(l.size) && typeof l.isAIGenerated === 'boolean'),
+      JSON.stringify((lb?.top || []).slice(0, 3)));
+
+    // New: top repos leaderboard
+    check('topRepos: array of at most 10',
+      Array.isArray(d.topRepos) && d.topRepos.length <= 10, `len=${d.topRepos?.length}`);
+    check('topRepos: each row well-formed',
+      (d.topRepos || []).every(r => typeof r.full_name === 'string' &&
+        Number.isFinite(r.stargazers_count)),
+      JSON.stringify((d.topRepos || []).slice(0, 2)));
+    const stars = (d.topRepos || []).map(r => r.stargazers_count);
+    check('topRepos: sorted by stars descending',
+      stars.every((v, i) => i === 0 || stars[i - 1] >= v), JSON.stringify(stars));
+
+    // New: backup stats
+    const b = d.backupStats;
+    check('backupStats: counts present',
+      b && Number.isFinite(b.successCount) && Number.isFinite(b.errorCount) &&
+        Number.isFinite(b.scheduledCount) && b.statuses && typeof b.statuses === 'object',
+      JSON.stringify(b || null));
+    const statusSum = Object.values(b?.statuses || {}).reduce((s, n) => s + n, 0);
+    check('backupStats: statuses sum to totalStars', statusSum === d.totalStars,
+      `sum=${statusSum} stars=${d.totalStars}`);
+
+    // Activity range endpoint feeds the segmented chart
+    const act = await get('/api/analytics/activity?range=1m');
+    check('activity 1m returns array of {date,count}',
+      act.status === 200 && Array.isArray(act.data) &&
+        act.data.every(p => typeof p.date === 'string' && Number.isFinite(p.count)),
+      `status=${act.status} len=${act.data?.length}`);
+  }
+
   // --- Test 6: restore original settings ---
   console.log('\nTest 6: restore original settings');
   {

@@ -5220,7 +5220,7 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
         {page === 'discover' && <DiscoverPage showMessage={showMessage} onRepoAdded={() => setDataVersion(v => v + 1)} />}
         {page === 'lists' && <ListsPage dataVersion={dataVersion} onForceSync={fetchStarsAndTags} onSuggestSyncActiveChange={setIsActiveSort} tagColors={tagColors} showMessage={showMessage} showConfirm={showConfirm} />}
         {page === 'backups' && <BackupsPage showMessage={showMessage} showConfirm={showConfirm} lists={lists} />}
-        {page === 'analytics' && <AnalyticsDashboard />}
+        {page === 'analytics' && <AnalyticsDashboard tagColors={tagColors} />}
         {page === 'unstar-history' && <UnstarHistoryPage showMessage={showMessage} showConfirm={showConfirm} />}
       </main>
       <ChatDrawer tagColors={tagColors} showMessage={showMessage} />

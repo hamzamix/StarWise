@@ -3034,13 +3034,74 @@ app.get('/api/analytics/summary', ensureAuth, (req, res) => {
       .sort((a, b) => b.value - a.value)
       .slice(0, 15);
 
-    console.log('DEBUG: Top Tags being sent:', JSON.stringify(topTags, null, 2));
+    // 4. Collection health: what fraction is tagged / listed / backed up
+    const countRepos = predicate => repos.filter(predicate).length;
+    const health = {
+      total: totalStars,
+      tagged: countRepos(r => Array.isArray(r.aiTags) && r.aiTags.length > 0),
+      listed: countRepos(r => Array.isArray(r.listIds) && r.listIds.length > 0),
+      backedUp: countRepos(r => r.backup && r.backup.status === 'success')
+    };
+
+    // 5. Lists breakdown: biggest lists + AI-vs-manual split
+    const membership = new Map();
+    for (const repo of repos) {
+      for (const listId of repo.listIds || []) {
+        membership.set(String(listId), (membership.get(String(listId)) || 0) + 1);
+      }
+    }
+    const listRows = (db.lists || []).map(l => ({
+      id: l.id,
+      name: l.name,
+      isAIGenerated: !!l.isAIGenerated,
+      size: membership.get(String(l.id)) || 0
+    }));
+    const listsBreakdown = {
+      total: listRows.length,
+      aiCount: listRows.filter(l => l.isAIGenerated).length,
+      manualCount: listRows.filter(l => !l.isAIGenerated).length,
+      top: listRows.sort((a, b) => b.size - a.size).slice(0, 10)
+    };
+
+    // 6. Top repos leaderboard
+    const topRepos = [...repos]
+      .sort((a, b) => (b.stargazers_count || 0) - (a.stargazers_count || 0))
+      .slice(0, 10)
+      .map(r => ({
+        full_name: r.full_name,
+        html_url: r.html_url,
+        stargazers_count: r.stargazers_count || 0,
+        language: r.language || null,
+        avatar_url: (r.owner && r.owner.avatar_url) || null,
+        aiTags: (r.aiTags || []).slice(0, 4)
+      }));
+
+    // 7. Backup stats
+    const backupStatuses = {};
+    let lastBackupAt = null;
+    for (const r of repos) {
+      const status = (r.backup && r.backup.status) || 'none';
+      backupStatuses[status] = (backupStatuses[status] || 0) + 1;
+      const last = r.backup && r.backup.lastBackup;
+      if (last && (!lastBackupAt || last > lastBackupAt)) lastBackupAt = last;
+    }
+    const backupStats = {
+      statuses: backupStatuses,
+      successCount: backupStatuses.success || 0,
+      errorCount: backupStatuses.error || 0,
+      scheduledCount: countRepos(r => r.backup && r.backup.scheduledUpdates === true),
+      lastBackupAt
+    };
 
     res.json({
       totalStars,
       topLanguages,
       activityTrend,
-      topTags
+      topTags,
+      health,
+      listsBreakdown,
+      topRepos,
+      backupStats
     });
 
   } catch (error) {
