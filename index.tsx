@@ -1128,13 +1128,28 @@ const RepoCard = React.memo(function RepoCard({ repo, lists, onMoveRepo, onAddTa
             <Avatar src={repo.owner.avatar_url} alt={repo.owner.login} sx={{ width: 32, height: 32, fontSize: 14, flexShrink: 0, mt: 0.25 }} />
             <Box sx={{ flexGrow: 1, minWidth: 0 }}>
               <Typography variant="subtitle1" component="div" fontWeight={700} sx={{ lineHeight: 1.3 }}>
-                <Link href={repo.html_url} target="_blank" rel="noopener noreferrer" color="inherit" underline="hover">
-                  {repo.full_name}
-                </Link>
+                <Tooltip title={repo.full_name}>
+                  <Link href={repo.html_url} target="_blank" rel="noopener noreferrer" color="inherit" underline="hover" sx={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {(repo.full_name || '').split('/').pop()}
+                  </Link>
+                </Tooltip>
               </Typography>
               <Typography variant="caption" color="text.secondary" sx={{ mt: 0.25, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', fontSize: '0.78rem' }}>
                 {repo.description}
               </Typography>
+            </Box>
+            <Box sx={{ flexShrink: 0, mt: 0.25, minHeight: 20 }}>
+              {latestRelease && (
+                <Tooltip title="Latest Release">
+                  <Chip
+                    size="small"
+                    label={latestRelease}
+                    variant="outlined"
+                    sx={{ height: 20, fontSize: '0.68rem', fontWeight: 600, maxWidth: 110 }}
+                  />
+                </Tooltip>
+              )}
+              {isFetchingRelease && !latestRelease && <CircularProgress size={12} sx={{ display: 'block' }} />}
             </Box>
           </Stack>
 
@@ -1160,15 +1175,6 @@ const RepoCard = React.memo(function RepoCard({ repo, lists, onMoveRepo, onAddTa
               <ForkRightIcon sx={{ fontSize: '1rem' }} />
               <Typography variant="body2" component="span">{repo.forks_count.toLocaleString()}</Typography>
             </Stack>
-            {latestRelease && (
-              <Tooltip title="Latest Release">
-                <Stack direction="row" alignItems="center" spacing={0.5}>
-                  <GitHubIcon sx={{ fontSize: '1rem' }} />
-                  <Typography variant="body2" component="span">{latestRelease}</Typography>
-                </Stack>
-              </Tooltip>
-            )}
-            {isFetchingRelease && <CircularProgress size={12} />}
           </Stack>
 
           <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mt: 1.5 }}>
