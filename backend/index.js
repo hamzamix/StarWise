@@ -1598,7 +1598,7 @@ async function runTagGeneration() {
     status: 'running',
     message: `Processing ${reposToProcess.length} repositories...`
   };
-  console.log(`Starting background AI tag generation. Found ${reposToProcess.length} untagged repos.`);
+  console.log(`Starting background AI tag generation. Found ${reposToProcess.length} repos to process (untagged or thin tag sets).`);
 
   for (let i = 0; i < reposToProcess.length; i++) {
     const repo = reposToProcess[i];
