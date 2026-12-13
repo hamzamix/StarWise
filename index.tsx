@@ -1839,7 +1839,7 @@ function HomePage({ dataVersion, onForceSync, onSuggestSyncActiveChange, tagColo
   }, []);
 
   return (
-    <Container maxWidth={false} sx={{ mt: 4, mb: 4 }}>
+    <Container maxWidth="xl" sx={{ mt: 4, mb: 4 }}>
       <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 4 }}>
         <TextField
           size="small"
@@ -1893,7 +1893,7 @@ function HomePage({ dataVersion, onForceSync, onSuggestSyncActiveChange, tagColo
 
       {!loading && (
         <>
-          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: '1fr 1fr 1fr', lg: '1fr 1fr 1fr 1fr', xl: '1fr 1fr 1fr 1fr 1fr' }, gap: 2 }}>
+          <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: '1fr 1fr 1fr', lg: '1fr 1fr 1fr 1fr' }, gap: 2 }}>
             {repos.map(repo => (
               <RepoCard key={repo.id} repo={repo} lists={lists} onMoveRepo={handleMoveRepo} onAddTag={handleAddTag} onDeleteTag={onDeleteTag} onSuggestTags={handleSuggestTags} onCreateList={handleCreateList} onTagClick={handleTagClick} onUpdateRepo={updateRepoInState} onUnstar={handleUnstar} onListClick={handleListClick} tagColors={tagColors} showMessage={showMessage} showConfirm={showConfirm} />
             ))}
@@ -2299,7 +2299,7 @@ function ListsPage({ dataVersion, onForceSync, onSuggestSyncActiveChange, tagCol
   };
 
   return (
-    <Container maxWidth={false} sx={{ mt: 4, mb: 4 }}>
+    <Container maxWidth="xl" sx={{ mt: 4, mb: 4 }}>
       <Grid container spacing={3}>
         {/* Sidebar */}
         <Grid item xs={12} md={3.5} lg={3}>
@@ -2653,7 +2653,7 @@ function ListsPage({ dataVersion, onForceSync, onSuggestSyncActiveChange, tagCol
                     </Typography>
                   </Paper>
                 ) : (
-                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: '1fr 1fr 1fr', lg: '1fr 1fr 1fr 1fr', xl: '1fr 1fr 1fr 1fr 1fr' }, gap: 2 }}>
+                  <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: '1fr 1fr 1fr', lg: '1fr 1fr 1fr 1fr' }, gap: 2 }}>
                     {repos.map(repo => (
                       <RepoCard 
                         key={repo.id} 
