@@ -1,5 +1,7 @@
 # ⭐ StarWise
 
+> 🤖 **Managed by an AI agent** — this project is planned, built, tested and released by an AI agent (OpenCode) working under the owner's direction. See [Contributing](#contributing) for details.
+
 <p align="center">
   <img src="./logo.PNG" alt="StarWise Logo" width="120" height="120">
 </p>
@@ -256,6 +258,11 @@ docker-compose -f docker-compose.prod.yml up --build
 ## 🤝 Contributing
 
 We welcome contributions! StarWise is built with ❤️ for the developer community.
+
+### 🤖 Contributors
+
+- **OpenCode AI agent (MiMo)** — *project maintainer & contributor*: plans and implements features, reviews changes, runs the test suites, prepares releases, and keeps this README and the release notes up to date, all under the owner's direction.
+- **hamzamix** — project owner: direction, review, and final say on every change.
 
 ### How to Contribute
 

@@ -14,7 +14,14 @@ StarWise now has an automatic database migration system that safely handles sche
 
 ## Versions
 
-### v1.7.0 (Current)
+### v1.8.0 (Current)
+- **No structural schema changes** over v1.7.0 — the schema version is stamped
+  `v1.8.0` and the FTS index is rebuilt once on first boot.
+- **Changed**: Insights tab redesigned (collection health, lists breakdown,
+  top-repos leaderboard, backup stats), compact 4-per-row Home/Lists cards,
+  project-name-only card titles with the release badge moved to the top-right.
+
+### v1.7.0
 - **Added**: Discover tab - trending GitHub repos + AI-curated picks with
   one-line reasons, based on an interest profile (languages, tags, lists)
   built from your collection. Star straight from the card (adds to your

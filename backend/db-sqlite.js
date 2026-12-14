@@ -25,7 +25,7 @@
 const Database = require('better-sqlite3');
 const fs = require('fs');
 
-const SCHEMA_VERSION = '1.7.0';
+const SCHEMA_VERSION = '1.8.0';
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS schema_version (

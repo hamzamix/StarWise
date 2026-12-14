@@ -1,0 +1,55 @@
+# StarWise v1.8.0 Release Notes
+
+Welcome to StarWise v1.8.0! This is the largest release since v1.3.0 — it lands everything that shipped in v1.4.0 through v1.7.0 (previously documented only in code) together with a redesigned Insights tab and a cleaner, denser Home page. The release also migrates the database from JSON to SQLite automatically on first boot, with **no data loss**.
+
+## 🚀 Key New Features
+
+### 📊 Redesigned Insights Tab (v1.8.0)
+The Insights tab is now stats-first and theme-aware (dark/light colors throughout, no new dependencies, no schema bump):
+- **Collection Health:** at-a-glance status of your stars — tagged vs untagged, AI tag coverage, and lists breakdown.
+- **Lists Breakdown:** how your repositories are distributed across your lists.
+- **Top Repos Leaderboard:** your most-starred repositories at a glance.
+- **Backup Stats:** visibility into your backup coverage.
+- Rounding polish (`<1%` shows correctly) and an instant area chart.
+
+### 🏠 Compact Home & Lists Cards (v1.8.0)
+- **4 cards per row** on wide screens (up from 3) with tighter gaps — more of your collection per screen.
+- **Slimmer card:** 32px avatar, single-line title, 2-line description, and one compact meta line (language · stars · updated · forks).
+- **Removed dead space:** the duplicated "Your Tags" block is gone; the footer is now plain icon buttons; the tag input is a small dense box (Enter adds a tag — the separate Add button is gone).
+- **Project name only:** the card title shows the project name (e.g. `StarWise` instead of `hamzamix/StarWise`); hover the title to see the full `owner/repo`.
+- **Release version badge:** the latest release version now sits as a small badge in the card's **top-right corner**, out of the meta line.
+- Clearer AI-tag batch logging: the console now says *"N repos to process (untagged or thin tag sets)"* instead of the misleading "untagged".
+
+### 🧭 Discover Tab (v1.7.0)
+- Trending GitHub repos + AI-curated picks with one-line reasons, built from an interest profile derived from your collection (languages, tags, lists).
+- Star straight from the card, "not interested" feedback hides repos from future results, results cached 6h with manual Refresh.
+
+### 💬 AI Chat (v1.6.0)
+- Conversational repository finder (floating button + drawer): FTS5 search over names/descriptions/tags/list names plus your configured AI provider answer questions like *"which repo was the voxel engine one?"* — answers carry clickable repo cards, conversations persist.
+
+### 🗄 SQLite Database (v1.5.0)
+- The database is now **SQLite** (`better-sqlite3`) with write-through persistence instead of a JSON file.
+- Your legacy `db.json` is imported automatically on first boot and preserved as a rollback copy — **no data loss**.
+
+### 🤖 AI Provider Overhaul (v1.4.0)
+- Real, per-provider model lists with a per-provider model map.
+- New providers: **OpenCode CLI**, **DeepSeek**, **Xiaomi MiMo**, **LM Studio** (local OpenAI-compatible server).
+- Gemini model picker now lists only text LLMs (no image/TTS/speech models).
+- `backup` field added to all repos (status, lastBackup, backupCount, …).
+
+## 🛠 Fixes & Optimizations
+- **LM Studio:** fixed tagging failures on thinking models (empty JSON responses).
+- **AI-Organize / DeepSeek:** fixed thinking-budget handling, AI-Organize bugs, and chat prompt/retrieval bugs.
+- **Frontend performance:** tag lists render on demand, Settings opens instantly, repo cards are memoized.
+- **Docker:** fixed the native-binding SIGSEGV — `better-sqlite3` 13.x requires Node ≥ 22 (production image now builds the binding from source with a mandatory smoke test).
+- **Insights:** `<1%` tag coverage now rounds correctly instead of showing `0%`.
+
+## 📦 Upgrading
+- **Docker:** `docker pull hamzamix/starwise:1.8.0` (the `:latest` tag now also points at 1.8.0). Your data volume (`/data`) is untouched by the pull; on first boot the app migrates `db.json` → `starwise.db` automatically and keeps the original as a rollback copy.
+- **Local:** `npm install && npm run build`, then restart the backend — the SQLite migration runs on first boot.
+- **Schema:** recorded as `v1.8.0` (FTS index rebuilt once on first boot; no structural schema changes over v1.7.0).
+
+## ✅ Verification
+- Backend suites green: migrations, SQLite store, discover, API endpoints (including the analytics summary suite).
+- Frontend production build clean.
+- Docker upgrade chain tested end-to-end (`:latest` → `:1.3.0b` → `:1.8.0`) with canary data surviving every hop and an `integrity_check` passing on the final database.
