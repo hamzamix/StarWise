@@ -180,10 +180,18 @@ class SqliteStore {
     ).run(version, new Date().toISOString());
   }
 
-  /** True when the file was just created and holds no data yet. */
+  /** True when the file is virgin: schema created, but no user state yet.
+   *  open() stamps the version row on every fresh database, so the version
+   *  cannot tell a brand-new file from an initialized-but-empty one; user
+   *  state can. Without this, first boot of a legacy JSON-era install never
+   *  reaches the one-time import (isEmpty() was always false) and the app
+   *  would boot with 0 repos while db.json sat next to it, untouched. */
   isEmpty() {
-    const repos = this.db.prepare('SELECT COUNT(*) AS c FROM repos').get().c;
-    return repos === 0 && this.getVersion() === null;
+    const count = (table) => this.db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get().c;
+    return count('repos') === 0 &&
+      count('lists') === 0 &&
+      count('unstar_history') === 0 &&
+      count('settings') === 0;
   }
 
   /** Read everything back into the legacy in-memory shape (lossless). */

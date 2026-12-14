@@ -76,8 +76,26 @@ function makeState() {
 
   const dbFile = path.join(tmpDir, 'starwise.db');
 
+  // --- Test 0: virgin DB must report empty (legacy import gate) ---
+  // Regression: open() stamps schema_version on every fresh database, so
+  // isEmpty() cannot key off the version row. If a virgin DB reports
+  // non-empty, first boot of a JSON-era install skips the one-time import
+  // and comes up with 0 repos while db.json sits next to it, untouched.
+  console.log('Test 0: virgin DB is empty (legacy import gate)');
+  {
+    const freshFile = path.join(tmpDir, 'virgin.db');
+    const store = new SqliteStore(freshFile).open();
+    check('fresh open still records schema version', store.getVersion() === SCHEMA_VERSION);
+    check('fresh open reports isEmpty() === true', store.isEmpty() === true,
+      'version row alone must not make a DB look initialized');
+    store.importAll(makeState());
+    check('after import isEmpty() === false', store.isEmpty() === false);
+    store.close();
+    fs.rmSync(freshFile, { force: true });
+  }
+
   // --- Test 1: import fidelity - every entity must round-trip byte-identical ---
-  console.log('Test 1: import fidelity (lossless round-trip)');
+  console.log('\nTest 1: import fidelity (lossless round-trip)');
   {
     const state = makeState();
     const store = new SqliteStore(dbFile).open();
