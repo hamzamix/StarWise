@@ -40,6 +40,8 @@ The Insights tab is now stats-first and theme-aware (dark/light colors throughou
 ## 🛠 Fixes & Optimizations
 - **First-boot legacy import (data safety):** a brand-new SQLite file was never recognized as empty (the schema version is stamped on open), so a JSON-era Docker install could boot with **0 repos while `db.json` sat untouched next to it**. Emptiness is now keyed off user state, and the one-time `db.json` → SQLite import always fires on first boot. Regression test added (`Test 0` in `test-db-sqlite.js`). Found and fixed during the v1.8.0 Docker upgrade-chain test.
 - **Docker build context:** `backend/starwise-snapshot.db` (and any other `backend/*.db`) is now excluded via `.dockerignore` — previously it could be baked into published image layers.
+- **Full export / backup download:** `GET /api/export` streamed `db.json` off disk, but under SQLite (v1.5.0+) the data lives in `starwise.db` and `db.json` only exists as the one-time legacy import source — so the UI's "Full Export (.json)" button failed with 404/500 in the published image and in source runs alike. The endpoint now serializes the live database (correct for both storage backends), with a regression test (`Test 11` in `test-api-endpoints.js`). Found during the v1.8.0 Docker upgrade-chain review.
+- **Backup filename hardening:** backup download/restore/delete endpoints now reduce the `:filename` param with `path.basename()`, closing a possible path traversal via URL-encoded `%2F`.
 - **LM Studio:** fixed tagging failures on thinking models (empty JSON responses).
 - **AI-Organize / DeepSeek:** fixed thinking-budget handling, AI-Organize bugs, and chat prompt/retrieval bugs.
 - **Frontend performance:** tag lists render on demand, Settings opens instantly, repo cards are memoized.

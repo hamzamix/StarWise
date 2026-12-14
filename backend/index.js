@@ -3717,18 +3717,16 @@ app.delete('/api/repos/:id/tags', ensureAuth, async (req, res) => {
 });
 
 // Export/Import Routes
+// Full export serializes the live in-memory state - the same source the API
+// serves and saveDb() persists. The old res.sendFile(dbPath) streamed db.json
+// off disk, which does not exist once SQLite owns the data (v1.5.0+):
+// db.json is only the one-time legacy import source / rollback copy, and a
+// production container never has /data/db.json at all - so "Full Export"
+// failed with 404/500 there. JSON.stringify works for both backends.
 app.get('/api/export', ensureAuth, (req, res) => {
   res.setHeader('Content-disposition', 'attachment; filename=starwise_backup.json');
   res.setHeader('Content-type', 'application/json');
-  res.sendFile(dbPath, (err) => {
-    if (err) {
-      console.error('Error sending db.json:', err);
-      // Make sure to not send headers twice
-      if (!res.headersSent) {
-        res.status(500).send('Could not export data.');
-      }
-    }
-  });
+  res.send(JSON.stringify(db, null, 2));
 });
 
 app.post('/api/import', ensureAuth, async (req, res) => {
@@ -4219,7 +4217,9 @@ app.post('/api/backups/db', ensureAuth, async (req, res) => {
 
 // Download a DB backup file
 app.get('/api/backups/db/:filename/download', ensureAuth, (req, res) => {
-  const filename = req.params.filename;
+  // basename(): the param is URL-decoded after routing, so %2F could turn it
+  // into a path and escape the backup directory - keep it a plain file name.
+  const filename = path.basename(req.params.filename);
   const filePath = path.join(dbBackupDir, filename);
   
   if (!existsSync(filePath)) {
@@ -4231,7 +4231,9 @@ app.get('/api/backups/db/:filename/download', ensureAuth, (req, res) => {
 
 // Restore from a DB backup
 app.post('/api/backups/db/:filename/restore', ensureAuth, async (req, res) => {
-  const filename = req.params.filename;
+  // basename(): the param is URL-decoded after routing, so %2F could turn it
+  // into a path and escape the backup directory - keep it a plain file name.
+  const filename = path.basename(req.params.filename);
   const backupPath = path.join(dbBackupDir, filename);
   
   if (!existsSync(backupPath)) {
@@ -4264,7 +4266,9 @@ app.post('/api/backups/db/:filename/restore', ensureAuth, async (req, res) => {
 
 // Delete a DB backup
 app.delete('/api/backups/db/:filename', ensureAuth, async (req, res) => {
-  const filename = req.params.filename;
+  // basename(): the param is URL-decoded after routing, so %2F could turn it
+  // into a path and escape the backup directory - keep it a plain file name.
+  const filename = path.basename(req.params.filename);
   const backupPath = path.join(dbBackupDir, filename);
   
   if (!existsSync(backupPath)) {
@@ -4283,7 +4287,9 @@ app.delete('/api/backups/db/:filename', ensureAuth, async (req, res) => {
 // Download a specific backup version
 app.get('/api/repos/:id/backup/:filename', ensureAuth, async (req, res) => {
   const repoId = parseInt(req.params.id, 10);
-  const filename = req.params.filename;
+  // basename(): the param is URL-decoded after routing, so %2F could turn it
+  // into a path and escape the backup directory - keep it a plain file name.
+  const filename = path.basename(req.params.filename);
   const repo = db.starredRepos.find(r => r.id === repoId);
 
   if (!repo) return res.status(404).json({ error: 'Repository not found' });
@@ -4301,7 +4307,9 @@ app.get('/api/repos/:id/backup/:filename', ensureAuth, async (req, res) => {
 // Delete a specific backup version
 app.delete('/api/repos/:id/backup/:filename', ensureAuth, async (req, res) => {
   const repoId = parseInt(req.params.id, 10);
-  const filename = req.params.filename;
+  // basename(): the param is URL-decoded after routing, so %2F could turn it
+  // into a path and escape the backup directory - keep it a plain file name.
+  const filename = path.basename(req.params.filename);
   const repo = db.starredRepos.find(r => r.id === repoId);
 
   if (!repo) return res.status(404).json({ error: 'Repository not found' });

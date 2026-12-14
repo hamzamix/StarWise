@@ -10,6 +10,9 @@
  *      (incl. shell-metacharacter injection checks: &, ", emoji, CJK)
  *   5. POST /api/repos/:id/suggest-tags  - one gemini run (schema + JSON parse path)
  *   6. original settings restored afterwards
+ *  11. GET  /api/export                  - full backup download returns the
+ *      live database as JSON (regression: used to stream the legacy db.json,
+ *      which no longer exists once SQLite owns the data)
  *
  * Auth shim: express-session is replaced in require.cache with a middleware
  * that sets req.user. passport.initialize() defines isAuthenticated() to
@@ -515,6 +518,38 @@ require('./index.js');
     check('no stray model entries left behind', strays.length === 0, JSON.stringify(strays));
     const lost = Object.keys(initial.aiModels).filter(k => s.aiModels && s.aiModels[k] !== initial.aiModels[k]);
     check('original model selections preserved', lost.length === 0, JSON.stringify(lost));
+  }
+
+  // --- Test 7: full export downloads the live database as JSON ---
+  // Regression: GET /api/export used to res.sendFile(dbPath) - the legacy
+  // db.json - which does not exist under SQLite, so the UI's "Full Export"
+  // button 404/500'd in the published image and in source runs alike.
+  console.log('\nTest 11: GET /api/export (full backup download)');
+  {
+    const res = await fetch(`${BASE}/api/export`, { signal: AbortSignal.timeout(30000) });
+    check('HTTP 200', res.status === 200, `got ${res.status}`);
+    check('Content-type: application/json',
+      String(res.headers.get('content-type') || '').includes('application/json'),
+      String(res.headers.get('content-type')));
+    check('attachment filename starwise_backup.json',
+      /starwise_backup\.json/.test(String(res.headers.get('content-disposition') || '')),
+      String(res.headers.get('content-disposition')));
+    let body = null;
+    try { body = await res.json(); } catch (e) { /* non-JSON body */ }
+    check('body parses with starredRepos + lists arrays',
+      body && Array.isArray(body.starredRepos) && Array.isArray(body.lists),
+      body ? `repos=${Array.isArray(body.starredRepos) ? body.starredRepos.length : typeof body.starredRepos}` : 'no body');
+    const disk = readDisk();
+    check('export repo count matches database',
+      body && Array.isArray(body.starredRepos) &&
+        body.starredRepos.length === (disk.starredRepos || []).length,
+      `export=${body?.starredRepos?.length} db=${(disk.starredRepos || []).length}`);
+    check('export list count matches database',
+      body && Array.isArray(body.lists) && body.lists.length === (disk.lists || []).length,
+      `export=${body?.lists?.length} db=${(disk.lists || []).length}`);
+    check('export carries settings and schema version',
+      !!(body && body.settings) && typeof body.dbVersion === 'string',
+      `settings=${!!body?.settings} dbVersion=${body?.dbVersion}`);
   }
 
   console.log(`\n${failures === 0 ? '🎉 All tests passed!' : `💥 ${failures} test(s) failed.`}\n`);
