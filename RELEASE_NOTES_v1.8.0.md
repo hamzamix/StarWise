@@ -67,5 +67,6 @@ The v1.8.0 images contain **no** `.env`, database, backup JSON, or log files; th
 
 ## ✅ Verification
 - Backend suites green: migrations, SQLite store, discover, API endpoints (including the analytics summary suite).
+- Image contents audited: no `.env`, `db.json`, `*.db`, or `*.log` files in the published `1.8.0` layers; the legacy tags `1.0.2`–`1.3.0b` and their manifests were deleted from Docker Hub.
 - Frontend production build clean.
 - Docker upgrade chain tested end-to-end (`:latest` → `:1.3.0b` → `:1.8.0`) with canary data surviving every hop and an `integrity_check` passing on the final database.
