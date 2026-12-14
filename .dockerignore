@@ -43,7 +43,11 @@ starwise-extension
 *.rar
 *.zip
 *.tar.gz
+# Logs at any depth (Docker's "*.log" only matches the context root, which
+# let backend/smoke.out.log into published layers).
 *.log
+**/*.log
+**/*.out
 db-backup-*.json
 db-check.json
 db-from-container.json
