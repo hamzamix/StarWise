@@ -54,5 +54,7 @@ langu.ini
 # SQLite data + migration leftovers - never bake user data into image layers
 backend/starwise.db
 backend/starwise.db-*
+backend/starwise-snapshot.db
+backend/*.db
 backend/db.json.backup*
 backend/db.json.corrupt.*
