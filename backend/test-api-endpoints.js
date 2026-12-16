@@ -51,7 +51,12 @@ fakeSession.filename = sessionPath;
 fakeSession.loaded = true;
 fakeSession.exports = function fakeExpressSession() {
   return (req, res, next) => {
-    req.user = { displayName: 'api-test', accessToken: 'test-token' };
+    // Test 12 sends this header to exercise the real ensureAuth guards: the
+    // request keeps its session middleware but carries no user, exactly like a
+    // logged-out visitor hitting a protected route.
+    if (req.headers['x-test-unauthenticated'] !== '1') {
+      req.user = { displayName: 'api-test', accessToken: 'test-token' };
+    }
     req.session = { destroy: (cb) => cb && cb() };
     next();
   };
@@ -89,6 +94,23 @@ async function post(p, body, timeoutMs = 60000) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body || {}),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* non-JSON body */ }
+    return { status: res.status, data };
+  } catch (error) {
+    return { status: 0, data: { error: String(error.message || error) } };
+  }
+}
+
+// Generic request used by the auth-guard tests: arbitrary method + headers.
+async function req(method, p, body, headers = {}, timeoutMs = 15000) {
+  try {
+    const res = await fetch(BASE + p, {
+      method,
+      headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(timeoutMs)
     });
     let data = null;
@@ -592,6 +614,44 @@ require('./index.js');
     check('export carries settings and schema version',
       !!(body && body.settings) && typeof body.dbVersion === 'string',
       `settings=${!!body?.settings} dbVersion=${body?.dbVersion}`);
+  }
+
+  // --- Test 12: every protected route rejects an unauthenticated request ---
+  // Regression net for the auth guards: if a `ensureAuth` is ever dropped, the
+  // route silently becomes public and nothing else in this suite would notice.
+  // Bodies are deliberately empty/invalid so a hypothetical unguarded route
+  // fails validation (400) instead of mutating the user's data.
+  console.log('\nTest 12: unauthenticated requests are rejected (401)');
+  {
+    const NOAUTH = { 'x-test-unauthenticated': '1' };
+    const cases = [
+      ['GET', '/api/user'],
+      ['GET', '/api/export'],
+      ['POST', '/api/export/selective', {}],
+      ['GET', '/api/backups'],
+      ['GET', '/api/backups/db'],
+      ['GET', '/api/backups/db/no-such-file.json/download'],
+      ['POST', '/api/backups/db/no-such-file.json/restore', {}],
+      ['DELETE', '/api/backups/db/no-such-file.json'],
+      ['POST', '/api/repos/999999999/suggest-tags', {}],
+      ['POST', '/api/ai/provider', {}],
+      ['POST', '/api/ai/organize/clear', {}],
+      ['POST', '/api/ai/organize/apply', {}],
+      ['POST', '/api/lists', {}],
+      ['DELETE', '/api/lists/no-such-list'],
+      ['POST', '/api/chat', {}],
+      ['POST', '/api/discover/star', {}],
+      ['POST', '/api/discover/feedback', {}]
+    ];
+    for (const [method, path, body] of cases) {
+      const r = await req(method, path, body, NOAUTH, 15000);
+      check(`${method} ${path} -> 401`, r.status === 401, `got ${r.status}`);
+    }
+
+    // Same request WITH a session must succeed - proves the probe actually
+    // exercises the guard rather than every route being broken.
+    const authed = await req('GET', '/api/export', undefined, {}, 30000);
+    check('control: same route passes when authenticated', authed.status === 200, `got ${authed.status}`);
   }
 
   console.log(`\n${failures === 0 ? '🎉 All tests passed!' : `💥 ${failures} test(s) failed.`}\n`);
