@@ -1,0 +1,76 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    name: backend suites
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Fails the build on any high/critical advisory. The 5 remaining
+      # moderates are archiver v7 (fixed only by a breaking v8) - accepted
+      # and documented in SECURITY.md.
+      - name: Dependency audit (high and above)
+        run: npm audit --audit-level=high
+
+      # CI never has real secrets: the app requires these four to boot, so it
+      # gets placeholders from .env.example. Live AI tests stay off (AI_LIVE_TESTS).
+      - name: Placeholder .env
+        run: cp .env.example .env
+
+      - name: Syntax check
+        run: node --check index.js && node --check db-sqlite.js
+
+      - name: Migrations
+        run: node test-migrations.js
+
+      - name: SQLite store
+        run: node test-db-sqlite.js
+
+      - name: Discovery
+        run: node test-discover.js
+
+      - name: API endpoints (deterministic core)
+        run: node test-api-endpoints.js
+        env:
+          TEST_PORT: '4500'
+
+  frontend:
+    name: frontend build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # vite/esbuild advisories are dev-server only and never ship (the image
+      # serves the prebuilt bundle), so production dependencies are what gate.
+      - name: Production dependency audit
+        run: npm audit --audit-level=high --omit=dev
+
+      - name: Build
+        run: npm run build

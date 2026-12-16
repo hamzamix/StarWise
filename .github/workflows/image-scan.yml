@@ -1,0 +1,44 @@
+name: image-scan
+
+# The gate that would have caught the pre-1.8.0 incident: no .env, databases
+# or logs inside any image we publish, and no known critical/high CVEs.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'backend/**'
+      - 'scripts/scan-image.sh'
+      - '.github/workflows/image-scan.yml'
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'backend/**'
+      - 'scripts/scan-image.sh'
+      - '.github/workflows/image-scan.yml'
+  workflow_dispatch:
+
+jobs:
+  scan:
+    name: secret/data leak gate + CVE scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image (amd64, single arch for scanning)
+        run: docker build -t starwise:scan .
+
+      - name: Secret / data leak gate
+        run: bash scripts/scan-image.sh starwise:scan
+
+      # Third-party action pinned to a commit SHA, not a floating tag.
+      - name: Vulnerability scan (CRITICAL/HIGH)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: 'starwise:scan'
+          format: table
+          severity: 'CRITICAL,HIGH'
+          ignore-unfixed: true
+          exit-code: '1'
