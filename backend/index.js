@@ -1269,16 +1269,54 @@ async function createRepoBackup(repo, token) {
 
 
 // Middleware
+
+// Behind a reverse proxy (nginx / Cloudflare) set TRUST_PROXY=1 so Express
+// trusts X-Forwarded-* headers - without it `secure: 'auto'` can never see an
+// HTTPS request and the cookie would stay insecure.
+if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
+
 app.use(cors({
   origin: true,
   credentials: true,
 }));
 app.use(express.json());
-app.use(require('express-session')({
+
+// Sessions persist in <data dir>/sessions.db instead of express-session's
+// default MemoryStore (its own warning: sessions are lost on every restart and
+// the map grows forever - i.e. "log out on every deploy").
+//
+// The store is handed over through a getter: the test suite swaps
+// express-session for a shim that ignores its options, so an eagerly built
+// store would open a database file on every test run and load the real Store
+// class that the shim replaced.
+let sessionStore = null;
+function getSessionStore() {
+  if (!sessionStore) {
+    const { SqliteSessionStore } = require('./session-store');
+    sessionStore = new SqliteSessionStore({
+      path: path.join(path.dirname(dbPath), 'sessions.db'),
+    });
+  }
+  return sessionStore;
+}
+
+const sessionOptions = {
   secret: process.env.SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
-}));
+  cookie: {
+    // Not readable from JS, so an XSS payload cannot exfiltrate it.
+    httpOnly: true,
+    // Blocks cross-site state changes (CSRF) while still allowing the GitHub
+    // OAuth callback, which arrives as a top-level GET navigation.
+    sameSite: 'lax',
+    // Becomes Secure automatically once the request is HTTPS.
+    secure: 'auto',
+    maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
+  },
+};
+Object.defineProperty(sessionOptions, 'store', { enumerable: true, get: getSessionStore });
+app.use(require('express-session')(sessionOptions));
 app.use(passport.initialize());
 app.use(passport.session());
 
@@ -1355,10 +1393,17 @@ app.get('/auth/github/callback', function (req, res, next) {
       return res.redirect(`${frontendUrl}/?login=failed`);
     }
 
-    req.logIn(user, function (err) {
-      if (err) { return next(err); }
-      // Success - redirect to frontend
-      return res.redirect(`${frontendUrl}/`);
+    // Session fixation defence: the pre-login session id (potentially chosen
+    // by an attacker before the victim logged in) is discarded, and the
+    // authenticated state is established on a brand new session.
+    req.session.regenerate(function (regenErr) {
+      if (regenErr) { return next(regenErr); }
+
+      req.logIn(user, function (err) {
+        if (err) { return next(err); }
+        // Success - redirect to frontend
+        return res.redirect(`${frontendUrl}/`);
+      });
     });
   })(req, res, next);
 });

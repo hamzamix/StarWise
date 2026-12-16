@@ -45,6 +45,9 @@ jobs:
       - name: SQLite store
         run: node test-db-sqlite.js
 
+      - name: Session store (persistence across restart)
+        run: node test-session.js
+
       - name: Discovery
         run: node test-discover.js
 
