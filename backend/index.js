@@ -1275,11 +1275,70 @@ async function createRepoBackup(repo, token) {
 // HTTPS request and the cookie would stay insecure.
 if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
 
+// Security headers. The CSP is spelled out instead of taking helmet's defaults
+// for two reasons: the SPA loads GitHub avatars and Google Fonts (which the
+// defaults block), and helmet's default `upgrade-insecure-requests` would turn
+// every request into HTTPS and break a plain-HTTP LAN deployment like
+// http://192.168.1.30:4053.
+app.use(require('helmet')({
+  contentSecurityPolicy: {
+    useDefaults: false,
+    directives: {
+      'default-src': ["'self'"],
+      'base-uri': ["'self'"],
+      'object-src': ["'none'"],
+      'script-src': ["'self'"],
+      // 'unsafe-inline' is required by MUI/Emotion, which injects <style> tags.
+      'style-src': ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+      'font-src': ["'self'", 'data:', 'https://fonts.gstatic.com'],
+      'img-src': ["'self'", 'data:', 'https://avatars.githubusercontent.com',
+        'https://github.com', 'https://raw.githubusercontent.com', 'https://*.githubusercontent.com'],
+      'connect-src': ["'self'", 'https://api.github.com'],
+      'frame-ancestors': ["'none'"],
+      'form-action': ["'self'"],
+    },
+  },
+  // COEP would force every cross-origin image through CORS/CORP and break
+  // avatar rendering for no benefit here.
+  crossOriginEmbedderPolicy: false,
+}));
+
+// CORS: only the origins that actually run the UI get CORS headers. Anything
+// else receives none, so a hostile page cannot read API responses even when
+// the victim's session cookie is attached (cookies alone are not enough -
+// but this removes the last leg of that attack).
+const corsOrigins = new Set(
+  [
+    'http://localhost:5173',   // Vite dev server
+    'http://127.0.0.1:5173',
+    process.env.FRONTEND_URL,  // explicit override, if configured
+  ].filter(Boolean)
+);
 app.use(cors({
-  origin: true,
+  origin(origin, callback) {
+    // No Origin header: same-origin fetch, curl, or a top-level navigation
+    // (including the GitHub OAuth callback).
+    if (!origin) return callback(null, true);
+    callback(null, corsOrigins.has(origin));
+  },
   credentials: true,
 }));
 app.use(express.json());
+
+// Rate limit /api - 300 requests per minute per IP by default. Counted before
+// the session middleware, so a flood cannot make us allocate sessions either.
+// RATE_LIMIT_MAX overrides the ceiling; RATE_LIMIT_ENABLED=0 disables it.
+const rateLimit = require('express-rate-limit');
+const apiLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: () => Number(process.env.RATE_LIMIT_MAX || 300),
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => process.env.RATE_LIMIT_ENABLED === '0',
+  handler: (req, res, next, options) =>
+    res.status(options.statusCode).json({ error: 'Too many requests, slow down.' }),
+});
+app.use('/api', apiLimiter);
 
 // Sessions persist in <data dir>/sessions.db instead of express-session's
 // default MemoryStore (its own warning: sessions are lost on every restart and

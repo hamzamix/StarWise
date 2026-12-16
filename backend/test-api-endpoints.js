@@ -115,9 +115,9 @@ async function req(method, p, body, headers = {}, timeoutMs = 15000) {
     });
     let data = null;
     try { data = await res.json(); } catch (e) { /* non-JSON body */ }
-    return { status: res.status, data };
+    return { status: res.status, data, headers: Object.fromEntries(res.headers.entries()) };
   } catch (error) {
-    return { status: 0, data: { error: String(error.message || error) } };
+    return { status: 0, data: { error: String(error.message || error) }, headers: {} };
   }
 }
 
@@ -652,6 +652,37 @@ require('./index.js');
     // exercises the guard rather than every route being broken.
     const authed = await req('GET', '/api/export', undefined, {}, 30000);
     check('control: same route passes when authenticated', authed.status === 200, `got ${authed.status}`);
+  }
+
+  // --- Test 13: rate limiting + security headers ---
+  // Kept last: it deliberately exhausts the per-IP budget.
+  console.log('\nTest 13: rate limiting (300/min default) and security headers');
+  {
+    const probe = await req('GET', '/api/app-version', undefined, {}, 10000);
+    const h = probe.headers;
+    check('API responses carry RateLimit-Limit header',
+      'ratelimit-limit' in h, JSON.stringify(Object.keys(h).filter(k => k.includes('ratelimit'))));
+    check('helmet sets X-Content-Type-Options: nosniff',
+      h['x-content-type-options'] === 'nosniff', String(h['x-content-type-options']));
+    const csp = h['content-security-policy'] || '';
+    check('Content-Security-Policy present', csp.length > 0);
+    check('CSP allows GitHub avatars', /avatars\.githubusercontent\.com/.test(csp), csp.slice(0, 160));
+    check('CSP does NOT force HTTPS upgrades (LAN http:// deployments)',
+      !/upgrade-insecure-requests/.test(csp));
+
+    // Lower the ceiling at runtime (the limit is read per request) and prove
+    // the limiter actually rejects instead of only emitting headers.
+    process.env.RATE_LIMIT_MAX = '5';
+    let over = null;
+    for (let i = 0; i < 15 && !over; i++) {
+      const x = await req('GET', '/api/app-version', undefined, {}, 5000);
+      if (x.status === 429) over = x;
+    }
+    process.env.RATE_LIMIT_MAX = '300';
+    check('exceeding the limit returns 429', !!over, 'no429 seen');
+    check('429 body explains itself',
+      !!(over && over.data && /too many/i.test(String(over.data.error))),
+      JSON.stringify(over && over.data));
   }
 
   console.log(`\n${failures === 0 ? '🎉 All tests passed!' : `💥 ${failures} test(s) failed.`}\n`);
