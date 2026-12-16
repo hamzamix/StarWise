@@ -228,7 +228,7 @@ require('./index.js');
   // --- Test 3: per-provider model map round-trip ---
   console.log('\nTest 3: POST /api/ai/provider (model map round-trip)');
   const TEST_OPENCODE_MODEL = 'nvidia/minimaxai/minimax-m3.1-flash';
-  const testModels = { ...initial.aiModels, opencode: TEST_OPENCODE_MODEL, gemini: 'gemini-2.5-flash' };
+  const testModels = { ...initial.aiModels, opencode: TEST_OPENCODE_MODEL, gemini: 'gemini-flash-latest' };
   {
     const { status, data } = await post('/api/ai/provider', {
       provider: 'opencode',

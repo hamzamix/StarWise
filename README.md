@@ -174,7 +174,7 @@ PORT=4000
 StarWise includes full Docker support for easy deployment with secure environment variable handling:
 
 ### ⚠️ Security Notice (December 2026)
-**Docker Hub images older than v1.8.0 (`1.0.2` through `1.3.0b`) accidentally contained a local `.env` file in their layers and have been removed, including their manifests.** If you pulled one, delete the local image and rotate the credentials it contained (GitHub OAuth client secret, Gemini `API_KEY`, OpenRouter and NVIDIA keys) before upgrading. The `1.8.0` / `latest` images contain no `.env`, database, backup JSON, or log files. See the [v1.8.0 release notes](RELEASE_NOTES_v1.8.0.md) for details.
+**Docker Hub images older than v1.8.0 (`1.0.2` through `1.3.0b`) accidentally contained a local `.env` file in their layers and have been removed, including their manifests.** If you pulled one, delete the local image and rotate the credentials it contained (GitHub OAuth client secret, Gemini `API_KEY`, OpenRouter and NVIDIA keys) before upgrading. The `1.8.1` / `latest` images contain no `.env`, database, backup JSON, or log files. See the [v1.8.0 release notes](RELEASE_NOTES_v1.8.0.md) for details.
 
 ### 📊 Port Configuration Summary
 

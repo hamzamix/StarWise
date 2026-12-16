@@ -298,7 +298,7 @@ class GeminiProvider extends AIProvider {
   constructor(apiKey, model) {
     super('gemini', apiKey);
     this.ai = new GoogleGenAI({ apiKey });
-    this.model = model || 'gemini-2.5-flash';
+    this.model = model || 'gemini-flash-latest';
   }
 
   async complete(prompt, opts = {}) {
@@ -819,7 +819,7 @@ function createAIProvider(providerName, model) {
 
 // Default model per provider (used when the user has not picked one)
 const PROVIDER_DEFAULTS = {
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-flash-latest',
   openai: 'gpt-4',
   anthropic: 'claude-3-5-sonnet-20241022',
   openrouter: 'google/gemini-2.0-flash-lite-preview-02-05:free',

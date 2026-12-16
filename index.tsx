@@ -4682,7 +4682,7 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
 
 
   // Version management state - use injected version from build time
-  const [currentVersion] = useState(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.8.0');
+  const [currentVersion] = useState(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.8.1');
   const [hasUpdate, setHasUpdate] = useState(false);
   const [latestVersion, setLatestVersion] = useState(null);
 

@@ -14,7 +14,12 @@ StarWise now has an automatic database migration system that safely handles sche
 
 ## Versions
 
-### v1.8.0 (Current)
+### v1.8.1 (Current)
+- **No schema change** — patch release. The default Google Gemini model is now
+  `gemini-flash-latest`; Google retired `gemini-2.5-flash` for new API keys, so
+  AI tagging no longer fails with `404 … no longer available`.
+
+### v1.8.0
 - **No structural schema changes** over v1.7.0 — the schema version is stamped
   `v1.8.0` and the FTS index is rebuilt once on first boot.
 - **Changed**: Insights tab redesigned (collection health, lists breakdown,

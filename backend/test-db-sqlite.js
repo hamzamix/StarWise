@@ -60,7 +60,7 @@ function makeState() {
     settings: {
       aiProvider: 'gemini',
       aiModel: null,
-      aiModels: { gemini: 'gemini-2.5-flash', opencode: null },
+      aiModels: { gemini: 'gemini-flash-latest', opencode: null },
       tagColors: { ai: '#58a6ff' },
       enableRateLimitRetry: true
     },
