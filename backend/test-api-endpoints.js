@@ -14,6 +14,13 @@
  *      live database as JSON (regression: used to stream the legacy db.json,
  *      which no longer exists once SQLite owns the data)
  *
+ * Test modes:
+ *   node test-api-endpoints.js                  deterministic core (CI default)
+ *   AI_LIVE_TESTS=1 node test-api-endpoints.js  + real AI providers, GitHub
+ *      trending, opencode CLI and LM Studio (needs working keys in .env)
+ *   Live-only sections print a skip line when the flag is off, so CI never
+ *   depends on a third party being up (Google 503s, opencode timeouts).
+ *
  * Auth shim: express-session is replaced in require.cache with a middleware
  * that sets req.user. passport.initialize() defines isAuthenticated() to
  * check req.user, so every ensureAuth route passes. Production code is
@@ -27,6 +34,11 @@
  * Exits 0 on success, 1 on failure.
  */
 process.env.PORT = process.env.TEST_PORT || '4100';
+
+// Live sections (real AI providers, GitHub trending, opencode CLI) are opt-in
+// so CI stays deterministic - see the header comment.
+const LIVE = process.env.AI_LIVE_TESTS === '1';
+const SKIP = '⏭️  skipped (set AI_LIVE_TESTS=1)';
 
 const Module = require('module');
 const fs = require('fs');
@@ -125,7 +137,9 @@ const KEY_FOR = {
   xiaomi: 'XIAOMI_API_KEY'
 };
 function envValue(name) {
-  const text = fs.readFileSync(path.join(__dirname, '.env'), 'utf8');
+  const file = path.join(__dirname, '.env');
+  if (!fs.existsSync(file)) return ''; // CI may run without a .env at all
+  const text = fs.readFileSync(file, 'utf8');
   // [ \t]* (not \s*) so the pattern can never cross into the next line
   const m = text.match(new RegExp(`^[ \\t]*${name}[ \\t]*=[ \\t]*(.*)$`, 'm'));
   return m ? m[1].trim() : '';
@@ -135,7 +149,7 @@ function envValue(name) {
 require('./index.js');
 
 (async () => {
-  console.log(`\n🧪 StarWise AI provider API tests (port ${process.env.PORT})\n`);
+  console.log(`\n🧪 StarWise AI provider API tests (port ${process.env.PORT}, mode: ${LIVE ? 'LIVE' : 'deterministic'})\n`);
 
   await waitForServer();
 
@@ -164,7 +178,11 @@ require('./index.js');
       (data.providers || []).some(p => p.name === 'lmstudio' && p.kind === 'local'));
     const opencode = (data.providers || []).find(p => p.name === 'opencode');
     check('opencode is kind:cli', opencode?.kind === 'cli', JSON.stringify(opencode));
-    check('opencode detected as installed', opencode?.configured === true);
+    if (LIVE) {
+      check('opencode detected as installed', opencode?.configured === true);
+    } else {
+      console.log(`  ${SKIP}: opencode detection`);
+    }
     const apis = (data.providers || []).filter(p => p.kind === 'api');
     check('other 7 are kind:api', apis.length === 7, JSON.stringify(apis.map(p => `${p.name}:${p.kind}`)));
     check('configured flags match .env key presence',
@@ -205,7 +223,10 @@ require('./index.js');
     }
     // opencode needs no key - it is gated on CLI detection instead
     const configured = provider === 'opencode' ? true : !!envValue(KEY_FOR[provider]);
-    if (configured) {
+    if (configured && !LIVE) {
+      // Key present but live mode off: never call out to a third party.
+      console.log(`  ${SKIP}: ${provider} live model list`);
+    } else if (configured) {
       check(`${provider}: HTTP 200, ${models.length} models`,
         status === 200 && modelChecks[provider](models),
         `status=${status} err=${(data && data.error) || ''}`);
@@ -220,9 +241,11 @@ require('./index.js');
     const { status } = await get('/api/ai/models?provider=bogus');
     check('unknown provider rejected with 400', status === 400, `got ${status}`);
   }
-  {
+  if (LIVE) {
     const { data } = await get('/api/ai/models?provider=opencode');
     check('repeat request served from 30-min cache', data && data.cached === true, JSON.stringify(data && data.cached));
+  } else {
+    console.log(`  ${SKIP}: cache-hit check (needs a prior live list)`);
   }
 
   // --- Test 3: per-provider model map round-trip ---
@@ -254,31 +277,37 @@ require('./index.js');
 
   // --- Test 4: real E2E tagging through the opencode CLI ---
   console.log('\nTest 4: E2E suggest-tags via opencode CLI (incl. injection cases)');
-  const tagCases = [
-    { id: 1162410458, name: 'Thysrael/Horizon', why: '& + emoji + CJK in description' },
-    { id: 1016146514, name: 'breschio/drawbridge', why: 'double quote in description' }
-  ];
-  for (const c of tagCases) {
-    const started = Date.now();
-    // 240s: the opencode provider self-kills at 150s and then falls back to
-    // gemini, so the call can legitimately run longer than the CLI timeout
-    const { status, data } = await post(`/api/repos/${c.id}/suggest-tags`, {}, 240000);
-    const secs = ((Date.now() - started) / 1000).toFixed(1);
-    const tags = data && data.aiTags;
-    check(`${c.name} [${c.why}]: HTTP 200 in ${secs}s`, status === 200,
-      `status=${status} body=${JSON.stringify(data).slice(0, 300)}`);
-    check(`${c.name}: aiTagsGenerated=true`, !!(data && data.aiTagsGenerated === true));
-    check(`${c.name}: 1-8 string tags`,
-      Array.isArray(tags) && tags.length >= 1 && tags.length <= 8 && tags.every(t => typeof t === 'string'),
-      JSON.stringify(tags));
-    check(`${c.name}: no "tagging-error" fallback`,
-      Array.isArray(tags) && !tags.includes('tagging-error'), JSON.stringify(tags));
-    if (Array.isArray(tags)) console.log(`    → ${tags.join(', ')}`);
+  if (!LIVE) {
+    console.log(`  ${SKIP}: live tagging E2E`);
+  } else {
+    const tagCases = [
+      { id: 1162410458, name: 'Thysrael/Horizon', why: '& + emoji + CJK in description' },
+      { id: 1016146514, name: 'breschio/drawbridge', why: 'double quote in description' }
+    ];
+    for (const c of tagCases) {
+      const started = Date.now();
+      // 240s: the opencode provider self-kills at 150s and then falls back to
+      // gemini, so the call can legitimately run longer than the CLI timeout
+      const { status, data } = await post(`/api/repos/${c.id}/suggest-tags`, {}, 240000);
+      const secs = ((Date.now() - started) / 1000).toFixed(1);
+      const tags = data && data.aiTags;
+      check(`${c.name} [${c.why}]: HTTP 200 in ${secs}s`, status === 200,
+        `status=${status} body=${JSON.stringify(data).slice(0, 300)}`);
+      check(`${c.name}: aiTagsGenerated=true`, !!(data && data.aiTagsGenerated === true));
+      check(`${c.name}: 1-8 string tags`,
+        Array.isArray(tags) && tags.length >= 1 && tags.length <= 8 && tags.every(t => typeof t === 'string'),
+        JSON.stringify(tags));
+      check(`${c.name}: no "tagging-error" fallback`,
+        Array.isArray(tags) && !tags.includes('tagging-error'), JSON.stringify(tags));
+      if (Array.isArray(tags)) console.log(`    → ${tags.join(', ')}`);
+    }
   }
 
   // --- Test 5: gemini path (response schema + tolerant JSON parse) ---
   console.log('\nTest 5: E2E suggest-tags via gemini (default-model fallback path)');
-  {
+  if (!LIVE) {
+    console.log(`  ${SKIP}: live gemini tagging`);
+  } else {
     // gemini: null in the map -> resolveModel() falls back to PROVIDER_DEFAULTS
     await post('/api/ai/provider', {
       provider: 'gemini',
@@ -328,51 +357,62 @@ require('./index.js');
   // --- Test 7: AI chat - conversational repo finder ---
   console.log('\nTest 7: AI chat (retrieval + provider + fallback)');
   {
-    // Deterministic retrieval
+    // Deterministic retrieval - only assertable when the DB has repos
+    // (a fresh CI runner boots with an empty database).
     const search = await get('/api/chat/search?q=glances&limit=10');
-    check('search finds the monitoring tool',
-      (search.data?.results || []).some(r => r.full_name === 'nicolargo/glances'),
-      JSON.stringify((search.data?.results || []).map(r => r.full_name).slice(0, 5)));
+    if ((readDisk().starredRepos || []).length > 0) {
+      check('search finds the monitoring tool',
+        (search.data?.results || []).some(r => r.full_name === 'nicolargo/glances'),
+        JSON.stringify((search.data?.results || []).map(r => r.full_name).slice(0, 5)));
+    } else {
+      console.log(`  ${SKIP}: chat search (empty database in this run)`);
+    }
 
-    // One real chat turn - a model answer or the graceful fallback both pass
-    const t0 = Date.now();
-    const chat = await post('/api/chat', { message: 'Find the system monitoring tool called glances in my collection' }, 240000);
-    const secs = ((Date.now() - t0) / 1000).toFixed(1);
-    const convId = chat.data?.conversationId;
-    check(`chat turn answered in ${secs}s`,
-      chat.status === 200 && typeof chat.data?.reply === 'string' && chat.data.reply.length > 0,
-      `status=${chat.status} body=${JSON.stringify(chat.data).slice(0, 200)}`);
-    const chatRepos = chat.data?.repos || [];
-    check('chat references the right repo (or names it in the reply)',
-      chatRepos.some(r => r.full_name === 'nicolargo/glances') || /glances/i.test(chat.data?.reply || ''),
-      JSON.stringify(chatRepos.map(r => r.full_name)));
-    check('chat returns a conversation id', typeof convId === 'string' && convId.length > 0);
+    if (!LIVE) {
+      console.log(`  ${SKIP}: live chat turns + history`);
+    } else {
+      // One real chat turn - a model answer or the graceful fallback both pass
+      const t0 = Date.now();
+      const chat = await post('/api/chat', { message: 'Find the system monitoring tool called glances in my collection' }, 240000);
+      const secs = ((Date.now() - t0) / 1000).toFixed(1);
+      const convId = chat.data?.conversationId;
+      check(`chat turn answered in ${secs}s`,
+        chat.status === 200 && typeof chat.data?.reply === 'string' && chat.data.reply.length > 0,
+        `status=${chat.status} body=${JSON.stringify(chat.data).slice(0, 200)}`);
+      const chatRepos = chat.data?.repos || [];
+      check('chat references the right repo (or names it in the reply)',
+        chatRepos.some(r => r.full_name === 'nicolargo/glances') || /glances/i.test(chat.data?.reply || ''),
+        JSON.stringify(chatRepos.map(r => r.full_name)));
+      check('chat returns a conversation id', typeof convId === 'string' && convId.length > 0);
 
-    // No-match turn in the same conversation (exercises history too)
-    const empty = await post('/api/chat', { message: 'zzzqqqxyz totally-nonexistent-widget-thing', conversationId: convId }, 240000);
-    check('no-match turn still gets a helpful reply',
-      empty.status === 200 && (empty.data?.reply || '').length > 0, `status=${empty.status}`);
+      // No-match turn in the same conversation (exercises history too)
+      const empty = await post('/api/chat', { message: 'zzzqqqxyz totally-nonexistent-widget-thing', conversationId: convId }, 240000);
+      check('no-match turn still gets a helpful reply',
+        empty.status === 200 && (empty.data?.reply || '').length > 0, `status=${empty.status}`);
 
-    // History persistence
-    const convs = await get('/api/chat/conversations');
-    check('conversation listed with 4 messages',
-      (convs.data || []).some(c => c.id === convId && c.message_count === 4),
-      JSON.stringify((convs.data || []).map(c => ({ id: c.id, n: c.message_count }))));
-    const full = await get(`/api/chat/conversations/${convId}`);
-    const msgs = full.data?.messages || [];
-    check('history round-trips with roles',
-      msgs.length === 4 && msgs[0].role === 'user' && msgs[1].role === 'assistant');
+      // History persistence
+      const convs = await get('/api/chat/conversations');
+      check('conversation listed with 4 messages',
+        (convs.data || []).some(c => c.id === convId && c.message_count === 4),
+        JSON.stringify((convs.data || []).map(c => ({ id: c.id, n: c.message_count }))));
+      const full = await get(`/api/chat/conversations/${convId}`);
+      const msgs = full.data?.messages || [];
+      check('history round-trips with roles',
+        msgs.length === 4 && msgs[0].role === 'user' && msgs[1].role === 'assistant');
 
-    // Cleanup (also exercises delete)
-    const d = await fetch(`${BASE}/api/chat/conversations/${convId}`, { method: 'DELETE' });
-    check('conversation deleted (cleanup)', d.status === 200);
-    const after = await get('/api/chat/conversations');
-    check('conversation gone after delete', !(after.data || []).some(c => c.id === convId));
+      // Cleanup (also exercises delete)
+      const d = await fetch(`${BASE}/api/chat/conversations/${convId}`, { method: 'DELETE' });
+      check('conversation deleted (cleanup)', d.status === 200);
+      const after = await get('/api/chat/conversations');
+      check('conversation gone after delete', !(after.data || []).some(c => c.id === convId));
+    }
   }
 
   // --- Test 8: AI-Organize smoke (proposal generated, then discarded) ---
   console.log('\nTest 8: AI-Organize smoke (proposal only, never applied)');
-  {
+  if (!LIVE) {
+    console.log(`  ${SKIP}: live AI-Organize`);
+  } else {
     const start = await post('/api/ai/organize', { scope: 'all', maxRepos: 5 });
     check('organize started', start.status === 200 || start.status === 202, `status=${start.status}`);
     let state = null;
@@ -395,7 +435,9 @@ require('./index.js');
 
   // --- Test 9: Discovery API (trending + picks + feedback) ---
   console.log('\nTest 9: Discovery API');
-  {
+  if (!LIVE) {
+    console.log(`  ${SKIP}: live discover (GitHub trending + AI curation)`);
+  } else {
     const d1 = await get('/api/discover');
     check('discover returns both sections',
       d1.status === 200 && Array.isArray(d1.data?.trending) && Array.isArray(d1.data?.foryou),
