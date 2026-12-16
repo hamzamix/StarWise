@@ -297,7 +297,10 @@ function parseTagsResponse(rawText) {
 class GeminiProvider extends AIProvider {
   constructor(apiKey, model) {
     super('gemini', apiKey);
-    this.ai = new GoogleGenAI({ apiKey });
+    // apiVersion: @google/genai 3.x defaults to the v1 API, where the model
+    // names this app ships (gemini-flash-latest, ...) are not resolvable and
+    // the key was validated against v1beta. Pin it so upgrades stay inert.
+    this.ai = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
     this.model = model || 'gemini-flash-latest';
   }
 
