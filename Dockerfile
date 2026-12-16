@@ -37,8 +37,12 @@ FROM node:24-slim AS production
 LABEL maintainer="StarWise Contributors"
 LABEL version="1.8.1"
 
-# dumb-init for proper signal handling, curl for the healthcheck
-RUN apt-get update && apt-get install -y --no-install-recommends dumb-init curl ca-certificates && \
+# dumb-init for proper signal handling, curl for the healthcheck.
+# `upgrade` pulls the current Debian security fixes: the stock node:24-slim
+# ships known-vulnerable openssl/libc builds, and Trivy gates this image on
+# HIGH/CRITICAL CVEs.
+RUN apt-get update && apt-get upgrade -y && \
+    apt-get install -y --no-install-recommends dumb-init curl ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 
 # Create non-root user for security
@@ -70,6 +74,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 make g+
     apt-get purge -y python3 make g++ && apt-get autoremove -y && \
     apt-get install -y --no-install-recommends libstdc++6 && rm -rf /var/lib/apt/lists/* && \
     node -e "const D=require('better-sqlite3'); const d=new D(':memory:'); d.exec('CREATE TABLE t (a INTEGER)'); d.prepare('INSERT INTO t VALUES (?)').run(1); if (d.prepare('SELECT a FROM t').get().a !== 1) throw new Error('smoke test failed'); console.log('better-sqlite3 binding OK - smoke test passed on final image state');"
+
+# npm is only needed while this image is built (the `npm ci` above) - the
+# runtime never invokes it, since CMD is `node backend/index.js`. npm's own
+# bundled dependency tree (tar) carries known HIGH CVEs that no npm release
+# fixes yet, so drop the package manager rather than ship (or scan-skip)
+# known-vulnerable code in a production image.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 
 # Create data directory with proper permissions
 RUN mkdir -p /data && chown -R starwise:nodejs /data && chown -R starwise:nodejs /app
