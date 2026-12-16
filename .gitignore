@@ -92,3 +92,7 @@ seed-old-db.json
 backend/starwise.db*
 backend/db.json.backup-pre-sqlite-*.json
 backend/db.json.corrupt.*
+
+# SQLite sidecar files (WAL/SHM can contain uncommitted row data)
+*.db-wal
+*.db-shm
