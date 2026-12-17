@@ -14,7 +14,15 @@ StarWise now has an automatic database migration system that safely handles sche
 
 ## Versions
 
-### v1.8.1 (Current)
+### v1.8.2 (Current)
+- **No schema change** — security release. The container now runs `node` as an
+  unprivileged user (uid 1001) with a first-boot ownership migration for
+  volumes created by older root-running images, sessions persist in SQLite
+  instead of `MemoryStore`, and the compose files use a read-only root
+  filesystem, `no-new-privileges` and a 300 req/min API rate limit. See
+  `SECURITY.md`.
+
+### v1.8.1
 - **No schema change** — patch release. The default Google Gemini model is now
   `gemini-flash-latest`; Google retired `gemini-2.5-flash` for new API keys, so
   AI tagging no longer fails with `404 … no longer available`.
