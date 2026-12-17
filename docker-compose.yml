@@ -11,6 +11,19 @@ services:
       # NOTE: Removed legacy mount for /app/backend - it was overwriting the backend code!
       - ./backup:/app/backup
     restart: unless-stopped
+    # --- hardening ---------------------------------------------------------
+    # The root filesystem is read-only: everything the app writes to is either
+    # a volume (/data, /app/backup) or tmpfs (/tmp). The entrypoint migrates
+    # ownership of both volumes to the app user (uid 1001) before node starts,
+    # so this also works on volumes created by older, root-running images.
+    read_only: true
+    tmpfs:
+      - /tmp
+    # The entrypoint only ever drops privileges, never gains them.
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    cpus: "1.5"
     env_file:
       - backend/.env
     environment:

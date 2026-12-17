@@ -8,6 +8,17 @@ services:
       - starwise_db:/data
       - ./backup:/app/backup
     restart: unless-stopped
+    # --- hardening ---------------------------------------------------------
+    # Root filesystem read-only; /data and /app/backup are volumes and /tmp is
+    # tmpfs, so there is nothing else to write to. The entrypoint chowns both
+    # volumes to uid 1001 before node starts.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    cpus: "1.5"
     # For production, use environment variables from your deployment platform
     environment:
       - NODE_ENV=production
@@ -15,10 +26,13 @@ services:
       - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET}
       - GITHUB_CALLBACK_URL=${GITHUB_CALLBACK_URL:-http://localhost:4000/auth/github/callback}
       - SESSION_SECRET=${SESSION_SECRET}
-      - API_KEY=${API_KEY}# GEMINI_API_KEY
+      # Gemini key (the variable is called API_KEY for historical reasons).
+      # NOTE: the old inline "# GEMINI_API_KEY" comment was part of the value
+      # and corrupted the key - comments go on their own line.
+      - API_KEY=${API_KEY}
       - PORT=${PORT:-4000}
-      - OPENAI_API_KEY=your_openai_api_key_here
-      - ANTHROPIC_API_KEY=your_anthropic_api_key_here
-      - DEFAULT_AI_PROVIDER=gemini
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - DEFAULT_AI_PROVIDER=${DEFAULT_AI_PROVIDER:-gemini}
 volumes:
   starwise_db:
