@@ -252,8 +252,8 @@ docker-compose -f docker-compose.prod.yml up --build
 ## 🏗 Technology Stack
 
 - **Frontend:** React 18 + TypeScript + Vite + Material-UI
-- **Backend:** Node.js + Express.js + Passport (GitHub OAuth)
-- **AI:** Google Gemini API
+- **Backend:** Node.js + Express.js + Passport (GitHub OAuth) + SQLite (`better-sqlite3`)
+- **AI:** Google Gemini (default), OpenAI, Anthropic, OpenRouter, NVIDIA, DeepSeek, Xiaomi MiMo, LM Studio, OpenCode CLI
 - **Deployment:** Docker + Docker Compose
 - **Styling:** Material-UI with dark/light theme support
 
@@ -261,7 +261,29 @@ docker-compose -f docker-compose.prod.yml up --build
 
 ## 📸 Screenshots
 
-*Coming soon! We'll add beautiful screenshots of the interface here.*
+### 🏠 Home — dark theme
+![StarWise Home in dark theme](Screenshots/home.png)
+*Compact 4-per-row cards with search, list/tag/type/language filters, sort, tag input and quick actions (star, AI tags, details, lists, backup).*
+
+### ☀️ Home — light theme
+![StarWise Home in light theme](Screenshots/home-light.png)
+*Dark and light themes are both first-class.*
+
+### 📋 Lists
+![StarWise Lists](Screenshots/lists.png)
+*Your lists in a sidebar with counts; select a list to see its repositories, tags, filters and bulk actions.*
+
+### 📊 Insights
+![StarWise Insights](Screenshots/insights.png)
+*Trends & Insights: starring activity, languages, top tags, collection health, lists breakdown, backup stats and the most-starred repositories.*
+
+### 💾 Data & Backups
+![StarWise Backups](Screenshots/backups.png)
+*Repository backups and system/list snapshots — versions, size, schedule and status at a glance.*
+
+### ⚙️ Settings
+![StarWise Settings](Screenshots/settings.png)
+*Pick the AI provider and model (Gemini, OpenAI, Anthropic, OpenRouter, NVIDIA, DeepSeek, Xiaomi MiMo, LM Studio, OpenCode CLI), accent/tag colors, and rate-limit behaviour.*
 
 ---
 
@@ -287,7 +309,7 @@ We welcome contributions! StarWise is built with ❤️ for the developer commun
 ### Areas for Contribution
 
 - 🎨 UI/UX improvements
-- 🔧 Additional AI providers (OpenAI, Claude, etc.)
+- 🔧 New AI provider integrations and model support
 - 📊 Analytics and insights features
 - 🔍 Enhanced search and filtering
 - 🌐 Internationalization
@@ -315,15 +337,15 @@ If StarWise helps you organize your GitHub stars, consider:
 
 ## 🎯 Roadmap
 
-- [ ] **Export/Import functionality**
-- [ ] **Backup repositories feature**
-- [ ] **Sync GitHub Lists** - Import and sync GitHub's native starred repository lists
-- [ ] **Collaboration features** (shared lists)
-- [ ] **Browser extension**
-- [ ] **Advanced analytics**
-- [ ] **Mobile app**
-- [ ] **Additional AI providers**
-- [ ] **Team/Organization support**
+- [x] **Export/Import functionality** — full JSON export, selective export, and import
+- [x] **Backup repositories feature** — per-repository release backups with schedules, automatic database snapshots and a Data & Backups page
+- [x] **Sync GitHub Lists** — import GitHub's native starred repository lists and publish/sync lists as GitHub Gists
+- [x] **Collaboration features** (shared lists) — share a list as Markdown or a GitHub Gist, with optional auto-sync to the Gist
+- [x] **Browser extension** — `starwise-extension/` imports your GitHub Lists directly into StarWise
+- [x] **Advanced analytics** — the Insights tab: activity chart, languages, top tags, collection health, lists breakdown, backup stats, most-starred repositories
+- [ ] **Mobile app** — phone app (still planned)
+- [x] **Additional AI providers** — 9 providers: Google Gemini, OpenAI, Anthropic, OpenRouter, NVIDIA, DeepSeek, Xiaomi MiMo, LM Studio and the OpenCode CLI
+- [ ] **Team/Organization support** — shared team workspaces (still planned)
 
 ---
 
