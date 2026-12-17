@@ -1,0 +1,47 @@
+name: upgrade-chain
+
+# The data-loss gate. A v1.3.0b-era JSON database - the format every pre-1.5
+# install ships - is dropped into a root-owned volume, the image under test is
+# booted against it, and the run fails unless every repo and list survives the
+# import, an integrity check passes, a rollback copy is kept, and a restart
+# loads from SQLite without importing a second time.
+#
+# This is the exact scenario that used to require a manual canary test; now a
+# regression that loses user data turns CI red.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Dockerfile'
+      - 'docker-entrypoint.sh'
+      - '.dockerignore'
+      - 'backend/**'
+      - 'scripts/upgrade-test.sh'
+      - 'test/fixtures/**'
+      - '.github/workflows/upgrade-chain.yml'
+  pull_request:
+    paths:
+      - 'Dockerfile'
+      - 'docker-entrypoint.sh'
+      - '.dockerignore'
+      - 'backend/**'
+      - 'scripts/upgrade-test.sh'
+      - 'test/fixtures/**'
+      - '.github/workflows/upgrade-chain.yml'
+  workflow_dispatch:
+  schedule:
+    # Nightly: catches base-image or dependency drift even with no commits.
+    - cron: '0 4 * * *'
+
+jobs:
+  chain:
+    name: legacy JSON -> SQLite upgrade
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image under test
+        run: docker build -t starwise:chain .
+
+      - name: Run the upgrade chain
+        run: bash scripts/upgrade-test.sh test/fixtures/upgrade-db.json starwise:chain
