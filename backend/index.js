@@ -976,12 +976,18 @@ function stopScheduledBackup(repoId) {
 }
 
 // Backup utility functions
-const backupDir = path.join(__dirname, '../backup');
+// The legacy path is only usable when it is writable: with a read-only root
+// filesystem and no backup mount, creating it fails and the app cannot boot.
+// See backend/backup-dir.js for the fallback rules.
+const backupDir = require('./backup-dir').resolveBackupDir(
+  path.join(__dirname, '../backup'),
+  path.dirname(dbPath)
+);
 const dbBackupDir = path.join(backupDir, '_db_backups');
 
 // Ensure base directories exist
-if (!existsSync(backupDir)) mkdirSync(backupDir, { recursive: true });
 if (!existsSync(dbBackupDir)) mkdirSync(dbBackupDir, { recursive: true });
+console.log(`[backup] directory: ${backupDir}`);
 
 // --- System (DB) Backup Automation ---
 async function runAutoDbBackup() {

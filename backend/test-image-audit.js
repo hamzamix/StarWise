@@ -115,6 +115,24 @@ const cleanNoData = fs.mkdtempSync(path.join(os.tmpdir(), 'image-audit-empty-'))
   });
   check('no suspects, no warning', quietResult.length === 0 && quiet.length === 0);
 
+  console.log('\nTest 5: mounted volumes are not image content');
+  // The automatic DB backups write *.db files into /app/backup. That is a
+  // volume, not something the build baked in - flagging it made the audit cry
+  // wolf on every boot after the first backup (reported against 1.8.2).
+  const backupVolume = path.join(root, 'app-backup');
+  write('app-backup/_db_backups/db-auto-2026-12-17T00-00-00-000Z.db', 'sqlite');
+
+  const withMount = findBakedSecrets([root], { mounts: [backupVolume] });
+  check('backup volume contents are ignored',
+    !withMount.some((f) => f.includes(`app-backup`)), JSON.stringify(withMount));
+  check('image files are still flagged alongside it',
+    withMount.some((f) => path.basename(f) === '.env'), JSON.stringify(withMount));
+
+  const withoutMount = findBakedSecrets([root]);
+  check('the same file IS flagged when nothing is mounted',
+    withoutMount.some((f) => f.includes(`app-backup`)),
+    'a .db outside a volume must never pass silently');
+
   console.log(`\n${failures === 0 ? '🎉 All tests passed!' : `💥 ${failures} test(s) failed.`}\n`);
   for (const dir of [root, clean, cleanNoData]) {
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ }

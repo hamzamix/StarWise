@@ -7,6 +7,10 @@
  * can also be built by hand and pushed from a laptop - so the app checks its
  * own filesystem at startup and screams if it finds one.
  *
+ * Mounted volumes are deliberately skipped: a backup volume legitimately holds
+ * *.db files (the automatic DB backups), and flagging those would cry wolf on
+ * every boot after the first backup - reported from testing 1.8.2.
+ *
  * It only runs in a deployed image. A source checkout legitimately has
  * backend/db.json and backend/starwise.db next to the code, so auditing there
  * would produce nothing but false alarms.
@@ -18,13 +22,34 @@ const path = require('path');
 const FORBIDDEN = /^\.env(\..*)?$|^db\.json(\..*)?$|\.db(-wal|-shm)?$/;
 const SKIP_DIRS = new Set(['node_modules', '.git', 'public', 'dist']);
 
+/**
+ * Absolute paths that are mount points (volumes, tmpfs, bind mounts).
+ * `options.mounts` lets tests inject them; on a non-Linux host the list is
+ * empty, which is exactly right - there are no container volumes there.
+ */
+function mountPoints(options = {}) {
+  if (Array.isArray(options.mounts)) return new Set(options.mounts);
+  try {
+    return new Set(
+      fs.readFileSync('/proc/self/mounts', 'utf8')
+        .split('\n')
+        .map((line) => line.split(/\s+/)[1])
+        .filter(Boolean)
+    );
+  } catch (error) {
+    return new Set();
+  }
+}
+
 /** Recursively list forbidden files under `roots`. Exported for tests. */
 function findBakedSecrets(roots, options = {}) {
   const maxDepth = options.maxDepth || 4;
+  const mounts = mountPoints(options);
   const found = [];
 
   const walk = (dir, depth) => {
     if (depth > maxDepth) return;
+    if (mounts.has(dir)) return; // a volume, not image content
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -33,6 +58,7 @@ function findBakedSecrets(roots, options = {}) {
     }
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
+      if (mounts.has(full)) continue; // e.g. a bind-mounted file
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.has(entry.name)) walk(full, depth + 1);
       } else if (FORBIDDEN.test(entry.name)) {
@@ -74,4 +100,4 @@ function auditImageForBakedSecrets(options = {}) {
   return suspects;
 }
 
-module.exports = { findBakedSecrets, auditImageForBakedSecrets, FORBIDDEN };
+module.exports = { findBakedSecrets, auditImageForBakedSecrets, mountPoints, FORBIDDEN };

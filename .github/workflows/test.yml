@@ -53,6 +53,9 @@ jobs:
       - name: Image audit (no .env / databases baked into /app)
         run: node test-image-audit.js
 
+      - name: Backup directory (read-only fallback)
+        run: node test-backup-dir.js
+
       - name: Discovery
         run: node test-discover.js
 
