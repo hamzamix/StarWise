@@ -38,6 +38,11 @@ const dbPath = process.env.NODE_ENV === 'production' || process.env.USE_DATA_DIR
 // SQLite database (schema v1.5.0+). Lives next to the legacy JSON file,
 // which is kept as the one-time import source and rollback copy.
 const sqlPath = path.join(path.dirname(dbPath), 'starwise.db');
+
+// Defence in depth: refuse to look the other way if a build baked a .env or a
+// database into the image (the pre-1.8.0 incident). Runs only in a deployed
+// image - a source checkout legitimately has db.json/starwise.db next to code.
+require('./image-audit').auditImageForBakedSecrets({ roots: ['/app'] });
 let store = null;
 let db = { 
   starredRepos: [], 
