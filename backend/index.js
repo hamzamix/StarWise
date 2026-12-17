@@ -1328,7 +1328,7 @@ app.use(express.json());
 // Rate limit /api - 300 requests per minute per IP by default. Counted before
 // the session middleware, so a flood cannot make us allocate sessions either.
 // RATE_LIMIT_MAX overrides the ceiling; RATE_LIMIT_ENABLED=0 disables it.
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: () => Number(process.env.RATE_LIMIT_MAX || 300),
