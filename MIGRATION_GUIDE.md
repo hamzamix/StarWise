@@ -14,7 +14,13 @@ StarWise now has an automatic database migration system that safely handles sche
 
 ## Versions
 
-### v1.8.2 (Current)
+### v1.8.3 (Current)
+- **No schema change** — patch release. Fixes boot when the root filesystem is
+  read-only and no backup mount is present (backups fall back to
+  `<data dir>/backup`), and stops the boot-time image audit from flagging
+  databases in mounted volumes (e.g. `/app/backup`).
+
+### v1.8.2
 - **No schema change** — security release. The container now runs `node` as an
   unprivileged user (uid 1001) with a first-boot ownership migration for
   volumes created by older root-running images, sessions persist in SQLite

@@ -1,6 +1,6 @@
 {
   "name": "starwise",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "description": "Organize your GitHub Stars with AI-powered tagging using Google Gemini",
   "private": false,
   "type": "module",
