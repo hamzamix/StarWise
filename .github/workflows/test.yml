@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Called by release.yml so a tag can never ship untested code.
+  workflow_call:
 
 jobs:
   backend:

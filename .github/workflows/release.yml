@@ -1,0 +1,86 @@
+name: release
+
+# Tag v* -> run the whole test gate, then build both architectures, push them
+# to Docker Hub with an SBOM, and publish the GitHub release from the notes
+# file that matches the tag. No manual builds, no proxy retry loops.
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  release:
+    name: build, push, publish
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version from tag
+        id: ver
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      # Tagging v1.9.0 while package.json still says 1.8.1 is how wrong
+      # versions reach Docker Hub - fail loudly instead.
+      - name: Verify tag matches package.json
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          pkg=$(node -p "require('./package.json').version")
+          if [ "$pkg" != "$VERSION" ]; then
+            echo "::error::tag is v$VERSION but package.json says $pkg"
+            exit 1
+          fi
+          echo "releasing $VERSION"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push (amd64 + arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            APP_VERSION=${{ steps.ver.outputs.version }}
+          tags: |
+            hamzamix/starwise:${{ steps.ver.outputs.version }}
+            hamzamix/starwise:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # SBOM + provenance attestations travel with the index, so a consumer
+          # can see exactly what went in. Signing (cosign) was deliberately
+          # left out of scope for this release.
+          sbom: true
+          provenance: true
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          notes="RELEASE_NOTES_v${VERSION}.md"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            if [ -f "$notes" ]; then gh release edit "$GITHUB_REF_NAME" --notes-file "$notes"
+            else gh release edit "$GITHUB_REF_NAME" --generate-notes; fi
+          elif [ -f "$notes" ]; then
+            gh release create "$GITHUB_REF_NAME" --title "StarWise $GITHUB_REF_NAME" --notes-file "$notes"
+          else
+            gh release create "$GITHUB_REF_NAME" --title "StarWise $GITHUB_REF_NAME" --generate-notes
+          fi
+          echo "release published for $GITHUB_REF_NAME"
