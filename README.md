@@ -186,6 +186,13 @@ StarWise includes full Docker support for easy deployment with secure environmen
 ### 🔒 Security Note
 For security, API keys are **never hardcoded** in the Docker Compose files. Instead, they're loaded from your local `.env` file or system environment variables.
 
+See [SECURITY.md](SECURITY.md) for the full picture: the December 2026 credential
+incident (and why no image older than 1.8.0 should be pulled), the credential
+rotation checklist, and the defences that now fail CI if they regress —
+including the image leak gate, the Trivy CVE scan, the auth-guard tests and the
+upgrade-chain data-loss test. The published image runs `node` as an unprivileged
+user (uid 1001) and rate-limits the API to 300 requests/minute.
+
 ### Development Deployment
 
 1. **Ensure your `.env` file exists:**
