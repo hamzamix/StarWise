@@ -1,7 +1,7 @@
 services:
   starwise:
     build: .
-    image: hamzamix/starwise:1.8.3
+    image: hamzamix/starwise:1.8.4
     container_name: starwise_app
     ports:
       - "4000:4000"

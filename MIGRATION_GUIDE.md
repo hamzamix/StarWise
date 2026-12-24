@@ -14,7 +14,13 @@ StarWise now has an automatic database migration system that safely handles sche
 
 ## Versions
 
-### v1.8.3 (Current)
+### v1.8.4 (Current)
+- **No schema change** — patch release. Cancelling and restarting AI tag
+  generation no longer leaves a stale loop running alongside the new one
+  (progress overrun like `202 of 187` and duplicate tagging); a new run skips
+  repositories the cancelled run already tagged.
+
+### v1.8.3
 - **No schema change** — patch release. Fixes boot when the root filesystem is
   read-only and no backup mount is present (backups fall back to
   `<data dir>/backup`), and stops the boot-time image audit from flagging

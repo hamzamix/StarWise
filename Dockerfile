@@ -4,7 +4,7 @@ FROM node:20-alpine AS frontend-builder
 
 # Add labels for better container management
 LABEL maintainer="StarWise Contributors"
-LABEL version="1.8.3"
+LABEL version="1.8.4"
 LABEL description="StarWise - AI-powered GitHub Stars organization tool"
 
 # Install security updates and required packages
@@ -25,7 +25,7 @@ RUN npm ci && npm cache clean --force
 COPY . .
 
 # Build the application with version information
-ARG APP_VERSION=1.8.3
+ARG APP_VERSION=1.8.4
 ENV VITE_APP_VERSION=${APP_VERSION}
 ENV NPM_PACKAGE_VERSION=${APP_VERSION}
 RUN echo "Building StarWise version: ${VITE_APP_VERSION}" && npm run build
@@ -35,7 +35,7 @@ FROM node:24-slim AS production
 
 # Add labels
 LABEL maintainer="StarWise Contributors"
-LABEL version="1.8.3"
+LABEL version="1.8.4"
 
 # dumb-init for proper signal handling, curl for the healthcheck.
 # `upgrade` pulls the current Debian security fixes: the stock node:24-slim
