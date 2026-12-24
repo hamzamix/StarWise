@@ -1700,43 +1700,62 @@ let tagGenerationState = {
   lastError: null
 };
 
+// The state object of the loop that currently owns tagGenerationState.
+// Cancelling only flips flags; the old loop may still be awaiting an AI call.
+// Before such a stale loop touches the database or progress it checks that it
+// is still the active run. Without this, cancel + restart left two loops
+// writing into the same counter ("202 of 187") and tagging repos twice.
+let activeTagRun = null;
+
 async function runTagGeneration() {
   const reposToProcess = db.starredRepos.filter(r => !r.aiTagsGenerated || (r.aiTags && r.aiTags.length <= 4));
 
   if (reposToProcess.length === 0) {
     tagGenerationState = { isRunning: false, progress: 0, total: 0, status: 'complete', message: 'All repositories are already tagged.' };
+    activeTagRun = null;
     console.log('AI Tag Generation: All repositories are already tagged.');
     return;
   }
 
-  tagGenerationState = {
+  const state = {
     isRunning: true,
     progress: 0,
     total: reposToProcess.length,
     status: 'running',
     message: `Processing ${reposToProcess.length} repositories...`
   };
+  activeTagRun = state;
+  tagGenerationState = state;
+  const isActive = () => activeTagRun === state;
+
   console.log(`Starting background AI tag generation. Found ${reposToProcess.length} repos to process (untagged or thin tag sets).`);
 
   for (let i = 0; i < reposToProcess.length; i++) {
+    if (!isActive()) return; // cancelled or superseded by a newer run
     const repo = reposToProcess[i];
-    console.log(`Generating tags for ${repo.full_name}... (${tagGenerationState.progress + 1} of ${tagGenerationState.total})`);
+    console.log(`Generating tags for ${repo.full_name}... (${state.progress + 1} of ${state.total})`);
 
     // Check pause/cancel state
-    while (tagGenerationState.status === 'paused') {
+    while (state.status === 'paused' && isActive()) {
       await delay(5000);
-      if (!tagGenerationState.isRunning) return; // Exit if stopped
+      if (!isActive()) return; // Exit if stopped or superseded
     }
+    if (!isActive()) return;
 
     // Check for cancellation
-    if (tagGenerationState.status === 'cancelled') {
+    if (state.status === 'cancelled') {
       console.log('AI Tag Generation: Cancelled by user.');
-      tagGenerationState.isRunning = false;
-      tagGenerationState.message = 'Generation cancelled.';
+      state.isRunning = false;
+      state.message = 'Generation cancelled.';
       return;
     }
 
     const result = await getTagsFromAI(repo);
+
+    // Cancel or a newer run happened while the AI call was in flight. Stop
+    // here so this stale loop never touches the new run's state or marks a
+    // repo after it was cancelled.
+    if (!isActive()) return;
 
     if (result.error) {
       const errorMessage = result.error.toString().toLowerCase();
@@ -1756,30 +1775,32 @@ async function runTagGeneration() {
         if (enableRetry) {
           // Auto-retry mode: wait 60 seconds and resume automatically
           console.warn(`Rate limit hit for ${repo.full_name}. Pausing background process for 60 seconds...`);
-          tagGenerationState.status = 'paused_rate_limit';
-          tagGenerationState.message = `Rate limit reached. Waiting 60s to resume...`;
+          state.status = 'paused_rate_limit';
+          state.message = `Rate limit reached. Waiting 60s to resume...`;
           await saveDb();
 
           await delay(60000); // Wait 60 seconds
+          if (!isActive()) return;
 
-          tagGenerationState.status = 'running';
-          tagGenerationState.message = `Resuming generation...`;
+          state.status = 'running';
+          state.message = `Resuming generation...`;
           // Decrement i to retry this repo
           i--;
           continue;
         } else {
           // Manual resume mode: pause and wait for user to click resume
           console.warn(`Rate limit hit for ${repo.full_name}. Pausing - waiting for user to resume.`);
-          tagGenerationState.status = 'paused_rate_limit';
-          tagGenerationState.message = `Rate limit reached. Click resume to continue.`;
-          tagGenerationState.lastError = result.error.toString();
+          state.status = 'paused_rate_limit';
+          state.message = `Rate limit reached. Click resume to continue.`;
+          state.lastError = result.error.toString();
           await saveDb();
 
           // Wait in loop until user resumes (status changes to 'running')
-          while (tagGenerationState.status === 'paused_rate_limit') {
+          while (state.status === 'paused_rate_limit' && isActive()) {
             await delay(2000);
-            if (!tagGenerationState.isRunning) return; // Exit if stopped
+            if (!isActive()) return; // Exit if stopped or superseded
           }
+          if (!isActive()) return;
 
           // User resumed - retry this repo
           i--;
@@ -1795,15 +1816,17 @@ async function runTagGeneration() {
       repo.aiTagsGenerated = true; // !result.error;
     }
 
-    tagGenerationState.progress++;
+    state.progress++;
     await saveDb();
     await delay(7000); // Standard delay
   }
 
+  if (!isActive()) return;
   console.log('Background AI tag generation complete.');
-  tagGenerationState.status = 'complete';
-  tagGenerationState.isRunning = false;
-  tagGenerationState.message = `Successfully tagged all ${tagGenerationState.total} repositories.`;
+  state.status = 'complete';
+  state.isRunning = false;
+  state.message = `Successfully tagged all ${state.total} repositories.`;
+  activeTagRun = null;
   await saveDb();
 }
 
@@ -3511,7 +3534,7 @@ app.post('/api/ai/organize/apply', ensureAuth, async (req, res) => {
 
 app.post('/api/ai/start-generate-all-tags', ensureAuth, (req, res) => {
 
-  if (tagGenerationState.isRunning) {
+  if (tagGenerationState.isRunning || activeTagRun) {
     return res.status(409).json({ message: 'A tag generation process is already running.' });
   }
   // Fire and forget - don't await this
@@ -3551,6 +3574,10 @@ app.post('/api/ai/tags/cancel', ensureAuth, (req, res) => {
     tagGenerationState.status = 'cancelled';
     tagGenerationState.isRunning = false;
     tagGenerationState.message = `Cancelled after ${tagGenerationState.progress} of ${tagGenerationState.total} repositories.`;
+    // Detach the still-running loop (it may be awaiting an AI call): it will
+    // notice it is no longer the active run at its next checkpoint and exit
+    // without touching state or tagging anything else.
+    activeTagRun = null;
     console.log(`[AI Tags] Generation cancelled by user at ${tagGenerationState.progress}/${tagGenerationState.total}.`);
     res.json({ success: true, message: 'Tag generation cancelled.' });
   } else {
