@@ -16,6 +16,12 @@ v1.9.0 adds an in-app way for users to shape StarWise: a **Discuss** button.
   `feature_request.yml` and `config.yml`, so any issue opened from the app
   arrives structured (what happened, steps, version, deployment).
 
+## Dependencies
+
+- **`ws` 8.23.3 → 8.23.4** (CVE-2026-162250, high — WebSocket DoS), plus
+  `glob`/`minimatch` advisory bumps, so the Trivy and `npm audit` gates stay
+  green for the image.
+
 ## Notes
 
 - No backend or database changes; schema is unchanged. Existing installs keep
