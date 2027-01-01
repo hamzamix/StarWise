@@ -52,6 +52,10 @@ import CloseIcon from '@mui/icons-material/Close';
 import NotificationsIcon from '@mui/icons-material/Notifications';
 import ChatIcon from '@mui/icons-material/ChatBubbleOutline';
 import SendIcon from '@mui/icons-material/Send';
+import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined';
+import BugReportOutlinedIcon from '@mui/icons-material/BugReportOutlined';
+import LightbulbOutlinedIcon from '@mui/icons-material/LightbulbOutlined';
+import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
@@ -4668,6 +4672,117 @@ function UnstarHistoryPage({ showMessage, showConfirm }) {
   );
 }
 
+// --- Discuss & feedback dialog ---------------------------------------------
+// Users can report bugs and suggest features straight from the app. GitHub
+// Issues is the public tracker (the repo has Issues on, Discussions off); the
+// issue forms live in .github/ISSUE_TEMPLATE/ so new issues arrive structured.
+const STARWISE_REPO_URL = 'https://github.com/hamzamix/StarWise';
+
+function DiscussDialog({ open, onClose, appVersion }) {
+  const [copied, setCopied] = useState(false);
+
+  const copyDiagnostics = async () => {
+    const info = [
+      `StarWise v${appVersion || 'unknown'}`,
+      `URL: ${window.location.origin}`,
+      `User agent: ${navigator.userAgent}`,
+    ].join('\n');
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(info);
+      } else {
+        // LAN installs are plain HTTP, where navigator.clipboard does not exist
+        const ta = document.createElement('textarea');
+        ta.value = info;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch (e) {
+      setCopied(false);
+    }
+  };
+
+  const options = [
+    {
+      icon: <BugReportOutlinedIcon color="error" />,
+      title: 'Report a bug',
+      description: 'Something is broken or not behaving as expected.',
+      href: `${STARWISE_REPO_URL}/issues/new?template=bug_report.yml`,
+    },
+    {
+      icon: <LightbulbOutlinedIcon color="warning" />,
+      title: 'Suggest a feature',
+      description: 'Have an idea that would make StarWise better? Describe it.',
+      href: `${STARWISE_REPO_URL}/issues/new?template=feature_request.yml`,
+    },
+    {
+      icon: <GitHubIcon />,
+      title: 'Browse issues',
+      description: 'See what others reported or requested — and add your vote.',
+      href: `${STARWISE_REPO_URL}/issues`,
+    },
+  ];
+
+  return (
+    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+        <ForumOutlinedIcon color="primary" />
+        Discuss StarWise
+      </DialogTitle>
+      <DialogContent dividers>
+        <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+          StarWise is shaped by its users. Found a bug, missing an integration, or have an idea
+          that would make it better? Tell us on GitHub — every report and request is read.
+        </Typography>
+        <Stack spacing={1.5}>
+          {options.map((option) => (
+            <Paper
+              key={option.title}
+              variant="outlined"
+              component="a"
+              href={option.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              sx={{
+                p: 1.5,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1.5,
+                textDecoration: 'none',
+                color: 'inherit',
+                transition: 'border-color 120ms ease, background-color 120ms ease',
+                '&:hover': { borderColor: 'primary.main', backgroundColor: 'action.hover' },
+              }}
+            >
+              {option.icon}
+              <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>{option.title}</Typography>
+                <Typography variant="body2" color="text.secondary">{option.description}</Typography>
+              </Box>
+              <OpenInNewIcon fontSize="small" sx={{ color: 'text.secondary' }} />
+            </Paper>
+          ))}
+        </Stack>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 2 }}>
+          Opens github.com/hamzamix/StarWise in a new tab. Please don't paste API keys or tokens into an issue.
+        </Typography>
+      </DialogContent>
+      <DialogActions sx={{ justifyContent: 'space-between', px: 3 }}>
+        <Button size="small" startIcon={<ContentCopyIcon />} onClick={copyDiagnostics}>
+          {copied ? 'Copied!' : 'Copy diagnostics'}
+        </Button>
+        <Button onClick={onClose}>Close</Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
 // --- Main App Logic ---
 
 function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTagColors }) {
@@ -4682,7 +4797,7 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
 
 
   // Version management state - use injected version from build time
-  const [currentVersion] = useState(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.8.4');
+  const [currentVersion] = useState(typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.9.0');
   const [hasUpdate, setHasUpdate] = useState(false);
   const [latestVersion, setLatestVersion] = useState(null);
 
@@ -4704,6 +4819,7 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
 
   // Settings state
   const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
+  const [discussDialogOpen, setDiscussDialogOpen] = useState(false);
   const [currentProvider, setCurrentProvider] = useState('gemini');
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [showSyncTimestamp, setShowSyncTimestamp] = useState(false);
@@ -5166,9 +5282,15 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
               onClose={() => setUserMenuAnchor(null)}
             >
               <MenuItem onClick={() => { setSettingsDialogOpen(true); setUserMenuAnchor(null); }}>Settings</MenuItem>
+              <MenuItem onClick={() => { setDiscussDialogOpen(true); setUserMenuAnchor(null); }}>Discuss &amp; feedback</MenuItem>
               <Divider />
               <MenuItem onClick={() => { handleLogout(); setUserMenuAnchor(null); }}>Logout</MenuItem>
             </Menu>
+            <Tooltip title="Discuss — suggest a feature or report an issue">
+              <IconButton onClick={() => setDiscussDialogOpen(true)} color="inherit" aria-label="Discuss: suggest a feature or report an issue">
+                <ForumOutlinedIcon />
+              </IconButton>
+            </Tooltip>
             <IconButton onClick={toggleTheme} color="inherit">
               {mode === 'dark' ? <Brightness7Icon /> : <Brightness4Icon />}
             </IconButton>
@@ -5185,6 +5307,11 @@ function App({ toggleTheme, mode, accentColor, setAccentColor, tagColors, setTag
         {page === 'unstar-history' && <UnstarHistoryPage showMessage={showMessage} showConfirm={showConfirm} />}
       </main>
       <ChatDrawer tagColors={tagColors} showMessage={showMessage} />
+      <DiscussDialog
+        open={discussDialogOpen}
+        onClose={() => setDiscussDialogOpen(false)}
+        appVersion={currentVersion}
+      />
       <SettingsDialog
         open={settingsDialogOpen}
         onClose={() => setSettingsDialogOpen(false)}

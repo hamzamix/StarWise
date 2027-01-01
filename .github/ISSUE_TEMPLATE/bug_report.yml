@@ -1,0 +1,55 @@
+name: Bug report
+description: Something is broken or not behaving as expected.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please **do not paste API keys, tokens, `.env` contents or database files** — redact anything sensitive.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to ...
+        2. Click ...
+        3. See error ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: StarWise version
+      description: Shown in the header (the version chip) or in the release notes.
+      placeholder: e.g. 1.9.0
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: How are you running StarWise?
+      options:
+        - Docker (docker-compose / Docker server)
+        - Local development (npm)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or screenshots
+      description: Paste console / container logs (redact secrets) or attach screenshots.
+      render: shell
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else?
+      description: AI provider in use, browser, anything that might help.
