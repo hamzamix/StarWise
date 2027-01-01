@@ -1,6 +1,6 @@
 {
   "name": "starwise-backend",
-  "version": "1.8.4",
+  "version": "1.9.0",
   "description": "Backend API for StarWise - GitHub Stars organization with AI",
   "main": "index.js",
   "keywords": [

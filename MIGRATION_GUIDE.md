@@ -14,7 +14,12 @@ StarWise now has an automatic database migration system that safely handles sche
 
 ## Versions
 
-### v1.8.4 (Current)
+### v1.9.0 (Current)
+- **No schema change** — feature release. Adds the **Discuss & feedback**
+  button in the header (and account menu) with links to report a bug, suggest
+  a feature or browse GitHub issues, plus structured GitHub issue forms.
+
+### v1.8.4
 - **No schema change** — patch release. Cancelling and restarting AI tag
   generation no longer leaves a stale loop running alongside the new one
   (progress overrun like `202 of 187` and duplicate tagging); a new run skips
